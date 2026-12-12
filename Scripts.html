@@ -1,0 +1,229 @@
+
+<script>
+
+/* =================================
+   GLOBAL CONFIGURATION
+================================= */
+
+const APP_CONFIG = {
+  defaultYear: 2026,
+  currency: 'IDR',
+  locale: 'id-ID'
+};
+
+
+/* =================================
+   FORMATTER
+================================= */
+
+function formatCurrency(value) {
+
+  return new Intl.NumberFormat(APP_CONFIG.locale, {
+    style: 'currency',
+    currency: APP_CONFIG.currency,
+    maximumFractionDigits: 0
+  }).format(value || 0);
+
+}
+
+function formatNumber(value) {
+
+  return new Intl.NumberFormat(APP_CONFIG.locale)
+    .format(value || 0);
+
+}
+
+
+/* =================================
+   CONNECTION CHECK
+================================= */
+
+function checkConnection() {
+
+  google.script.run
+
+    .withSuccessHandler(function(result) {
+
+      const indicator =
+        document.getElementById('connectionIndicator');
+
+      const text =
+        document.getElementById('connectionText');
+
+      if (result.connected) {
+
+        indicator.className = 'status-dot online';
+        text.textContent = 'System Connected';
+
+      } else {
+
+        indicator.className = 'status-dot offline';
+        text.textContent = 'Connection Failed';
+
+      }
+
+    })
+
+    .withFailureHandler(function(error) {
+
+      document.getElementById('connectionIndicator')
+        .className = 'status-dot offline';
+
+      document.getElementById('connectionText')
+        .textContent = 'Connection Error';
+
+      console.error(error);
+
+    })
+
+    .getConnectionStatus();
+
+}
+
+
+/* =================================
+   LOAD DASHBOARD
+================================= */
+
+function loadDashboard(year) {
+
+  const status = document.getElementById('dataStatus');
+
+  status.textContent = 'Loading dashboard data...';
+
+  google.script.run
+
+    .withSuccessHandler(function(data) {
+
+      renderDashboard(data);
+
+    })
+
+    .withFailureHandler(function(error) {
+
+      status.textContent =
+        'Failed to load dashboard. Please try again.';
+
+      console.error(error);
+
+    })
+
+    .getDashboardData(year);
+
+}
+
+
+/* =================================
+   RENDER DASHBOARD
+================================= */
+
+function renderDashboard(data) {
+
+  // KPI
+  document.getElementById('totalRevenue').textContent =
+    formatCurrency(data.totalRevenue);
+
+  document.getElementById('totalExpenses').textContent =
+    formatCurrency(data.totalExpenses);
+
+  document.getElementById('totalCosts').textContent =
+    formatCurrency(data.totalCosts);
+
+  document.getElementById('preliminaryMargin').textContent =
+    formatCurrency(data.preliminaryMargin);
+
+
+  // BUSINESS SUMMARY
+  document.getElementById('totalOrders').textContent =
+    formatNumber(data.totalOrders);
+
+  document.getElementById('ownOrders').textContent =
+    formatNumber(data.ownOrders);
+
+  document.getElementById('pureOrders').textContent =
+    formatNumber(data.pureOrders);
+
+  document.getElementById('totalProduction').textContent =
+    formatNumber(data.totalProduction);
+
+  document.getElementById('averageOrder').textContent =
+    formatCurrency(data.averageOrder);
+
+
+  // PRODUCT TABLE
+  renderProducts(data.products);
+
+
+  // DATA STATUS
+  document.getElementById('dataStatus').textContent =
+    'Data Status: ' + data.status +
+    ' | Reporting Year: ' + data.year;
+
+}
+
+
+/* =================================
+   PRODUCT TABLE
+================================= */
+
+function renderProducts(products) {
+
+  const table = document.getElementById('productTable');
+
+  // Clear previous content
+  table.replaceChildren();
+
+  products.forEach(function(product) {
+
+    const row = document.createElement('tr');
+
+    const nameCell = document.createElement('td');
+    nameCell.textContent = product.name;
+
+    const qtyCell = document.createElement('td');
+    qtyCell.textContent = formatNumber(product.qty);
+
+    row.appendChild(nameCell);
+    row.appendChild(qtyCell);
+
+    table.appendChild(row);
+
+  });
+
+}
+
+
+/* =================================
+   YEAR FILTER
+================================= */
+
+function initializeYearFilter() {
+
+  const selector = document.getElementById('yearSelector');
+
+  selector.value = APP_CONFIG.defaultYear;
+
+  selector.addEventListener('change', function() {
+
+    loadDashboard(Number(this.value));
+
+  });
+
+}
+
+
+/* =================================
+   APPLICATION INITIALIZATION
+================================= */
+
+window.addEventListener('load', function() {
+
+  initializeYearFilter();
+
+  checkConnection();
+
+  loadDashboard(APP_CONFIG.defaultYear);
+
+});
+
+</script>
