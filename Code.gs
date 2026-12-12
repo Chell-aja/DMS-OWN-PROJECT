@@ -1,23 +1,48 @@
 
-/**
- * OWN CONVECTION
- * BUSINESS PERFORMANCE SYSTEM
- * MAIN APPLICATION
- */
+function apiRequest(action, year) {
 
-function doGet() {
-  return HtmlService.createTemplateFromFile('Index')
-    .evaluate()
-    .setTitle('OWN CONVECTION | Business Performance')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
-}
+  return new Promise((resolve, reject) => {
 
-/**
- * Include HTML components
- * Untuk memanggil CSS dan JavaScript
- */
-function include(filename) {
-  return HtmlService
-    .createHtmlOutputFromFile(filename)
-    .getContent();
+    const callbackName =
+      "ownCallback_" + Date.now() + "_" +
+      Math.floor(Math.random() * 10000);
+
+    const script = document.createElement("script");
+
+    const url = new URL(CONFIG.apiUrl);
+
+    url.searchParams.set("action", action);
+    url.searchParams.set("callback", callbackName);
+
+    if (year) {
+      url.searchParams.set("year", year);
+    }
+
+    const timeout = setTimeout(() => {
+      cleanup();
+      reject(new Error("API timeout"));
+    }, 15000);
+
+    function cleanup() {
+      clearTimeout(timeout);
+      delete window[callbackName];
+      script.remove();
+    }
+
+    window[callbackName] = function(data) {
+      cleanup();
+      resolve(data);
+    };
+
+    script.onerror = function() {
+      cleanup();
+      reject(new Error("Tidak dapat menghubungi Apps Script"));
+    };
+
+    script.src = url.toString();
+
+    document.body.appendChild(script);
+
+  });
+
 }
