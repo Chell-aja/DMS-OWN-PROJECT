@@ -10,6 +10,304 @@
         content="width=device-width, initial-scale=1">
 
   <?!= include('Styles'); ?>
+  
+<style>
+
+/* =================================
+   GLOBAL
+================================= */
+
+:root {
+  --primary: #183153;
+  --secondary: #52677f;
+  --background: #f4f6f9;
+  --surface: #ffffff;
+  --border: #e5eaf0;
+  --text: #253247;
+  --muted: #8190a5;
+  --success: #23966b;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: Arial, sans-serif;
+  background: var(--background);
+  color: var(--text);
+}
+
+.app-container {
+  max-width: 1440px;
+  margin: auto;
+  padding: 28px;
+}
+
+/* =================================
+   HEADER
+================================= */
+
+.app-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 40px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.brand-logo {
+  background: var(--primary);
+  color: white;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  font-weight: bold;
+  font-size: 18px;
+}
+
+.brand h1 {
+  font-size: 17px;
+  margin: 0;
+  letter-spacing: 1px;
+}
+
+.brand p {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 5px 0 0;
+}
+
+.header-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--secondary);
+}
+
+.status-dot {
+  width: 9px;
+  height: 9px;
+  background: #e5a23c;
+  border-radius: 50%;
+}
+
+.status-dot.online {
+  background: var(--success);
+}
+
+.status-dot.offline {
+  background: #d9534f;
+}
+
+/* =================================
+   PAGE HEADING
+================================= */
+
+.page-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 18px;
+}
+
+.page-heading h2 {
+  margin: 0;
+  font-size: 26px;
+}
+
+.page-heading p {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+select {
+  border: 1px solid var(--border);
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: white;
+  color: var(--text);
+}
+
+/* =================================
+   DATA STATUS
+================================= */
+
+.data-status {
+  background: #fff4dc;
+  color: #91651d;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+  margin-bottom: 22px;
+}
+
+/* =================================
+   KPI
+================================= */
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 18px;
+}
+
+.kpi-card {
+  background: var(--surface);
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.kpi-card p {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.kpi-card h3 {
+  font-size: 22px;
+  margin-bottom: 0;
+  overflow-wrap: anywhere;
+}
+
+/* =================================
+   SUMMARY
+================================= */
+
+.summary-section,
+.product-section {
+  margin-top: 35px;
+}
+
+.summary-section h3,
+.product-section h3 {
+  font-size: 17px;
+  margin-bottom: 18px;
+}
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 15px;
+}
+
+.summary-card {
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 20px;
+}
+
+.summary-card p {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.summary-card strong {
+  font-size: 20px;
+}
+
+/* =================================
+   TABLE
+================================= */
+
+.table-wrapper {
+  overflow-x: auto;
+  background: white;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th, td {
+  padding: 15px 20px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+
+th {
+  background: #f8fafc;
+  font-size: 12px;
+}
+
+td {
+  font-size: 13px;
+}
+
+/* =================================
+   FOOTER
+================================= */
+
+footer {
+  margin-top: 50px;
+  text-align: center;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* =================================
+   RESPONSIVE
+================================= */
+
+@media (max-width: 900px) {
+
+  .kpi-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .summary-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+}
+
+@media (max-width: 550px) {
+
+  .app-container {
+    padding: 16px;
+  }
+
+  .app-header {
+    align-items: flex-start;
+    gap: 15px;
+    flex-direction: column;
+  }
+
+  .page-heading {
+    align-items: flex-start;
+    gap: 10px;
+    flex-direction: column;
+  }
+
+  .kpi-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .summary-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .kpi-card h3 {
+    font-size: 19px;
+  }
+
+}
+
+</style>
+
 
 </head>
 
