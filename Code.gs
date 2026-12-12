@@ -89,7 +89,7 @@ function jsonpResponse_(callback, data) {
 
 function getConnectionStatus_() {
 
-  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const ss = getDatabase();
 
   if (!ss) {
     throw new Error('Spreadsheet tidak ditemukan.');
@@ -154,4 +154,11 @@ function include(filename) {
     .createHtmlOutputFromFile(filename)
     .getContent();
 
+}
+
+const SPREADSHEET_ID =
+  '1i3NsS9-IJ6GR1Wybgob7sZ3q7OuKrYBQ2op-eLiZ8BY';
+
+function getDatabase() {
+  return SpreadsheetApp.openById(SPREADSHEET_ID);
 }
