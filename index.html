@@ -1,164 +1,460 @@
 
 <!DOCTYPE html>
 <html lang="id">
-
 <head>
-  <base target="_top">
-  <?!= include('Styles'); ?>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OWN CONVECTION | Business Performance</title>
+
+<style>
+/* =================================
+   GLOBAL STYLE
+================================= */
+
+:root {
+  --primary: #183153;
+  --background: #f4f6f9;
+  --surface: #ffffff;
+  --text: #253247;
+  --muted: #8190a5;
+  --border: #e5eaf0;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: Arial, sans-serif;
+  background: var(--background);
+  color: var(--text);
+}
+
+.container {
+  max-width: 1440px;
+  margin: auto;
+  padding: 28px;
+}
+
+/* HEADER */
+
+header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 35px;
+}
+
+.brand h1 {
+  font-size: 20px;
+  margin: 0;
+}
+
+.brand p {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.status {
+  font-size: 12px;
+}
+
+/* DASHBOARD */
+
+.page-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 20px;
+}
+
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 18px;
+}
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 22px;
+}
+
+.card p {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.card h2 {
+  font-size: 23px;
+  overflow-wrap: anywhere;
+}
+
+/* SUMMARY */
+
+.summary {
+  margin-top: 35px;
+}
+
+.summary-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 15px;
+}
+
+/* TABLE */
+
+.table-wrapper {
+  overflow-x: auto;
+  background: white;
+  border-radius: 12px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th, td {
+  padding: 15px;
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+
+/* RESPONSIVE */
+
+@media(max-width: 900px) {
+  .kpi-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .summary-grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media(max-width: 550px) {
+  .container {
+    padding: 15px;
+  }
+
+  header {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
 </head>
 
 <body>
 
-  <div class="app-container">
+<div class="container">
 
-    <!-- HEADER -->
-    <header class="app-header">
+  <header>
+    <div class="brand">
+      <h1>OWN CONVECTION</h1>
+      <p>Business Performance System</p>
+    </div>
 
-      <div class="brand">
-        <div class="brand-logo">OC</div>
+    <div class="status" id="connection">
+      Connecting...
+    </div>
+  </header>
 
-        <div>
-          <h1>OWN CONVECTION</h1>
-          <p>Business Performance</p>
-        </div>
+  <section class="page-heading">
+    <div>
+      <h2>Business Dashboard</h2>
+      <p>Business performance overview</p>
+    </div>
+
+    <select id="year">
+      <option value="2026">2026</option>
+      <option value="2025">2025</option>
+      <option value="2024">2024</option>
+    </select>
+  </section>
+
+  <div id="dataStatus">Loading...</div>
+
+  <section class="kpi-grid">
+
+    <div class="card">
+      <p>Total Revenue</p>
+      <h2 id="revenue">-</h2>
+    </div>
+
+    <div class="card">
+      <p>Total Expenses</p>
+      <h2 id="expenses">-</h2>
+    </div>
+
+    <div class="card">
+      <p>Total Costs</p>
+      <h2 id="costs">-</h2>
+    </div>
+
+    <div class="card">
+      <p>Preliminary Margin</p>
+      <h2 id="margin">-</h2>
+    </div>
+
+  </section>
+
+  <section class="summary">
+    <h3>Business Summary</h3>
+
+    <div class="summary-grid">
+
+      <div class="card">
+        <p>Total Orders</p>
+        <h2 id="orders">-</h2>
       </div>
 
-      <div class="header-status">
-        <span id="connectionIndicator"
-              class="status-dot"></span>
-
-        <span id="connectionText">
-          Connecting...
-        </span>
+      <div class="card">
+        <p>Own Orders</p>
+        <h2 id="ownOrders">-</h2>
       </div>
 
-    </header>
-
-    <!-- MAIN CONTENT -->
-    <main>
-
-      <section class="page-heading">
-
-        <div>
-          <h2>Business Dashboard</h2>
-          <p>Business performance overview</p>
-        </div>
-
-        <select id="yearSelector"
-                aria-label="Pilih tahun">
-          <option value="2026">2026</option>
-          <option value="2025">2025</option>
-          <option value="2024">2024</option>
-        </select>
-
-      </section>
-
-      <!-- DATA STATUS -->
-      <div id="dataStatus" class="data-status">
-        Loading dashboard...
+      <div class="card">
+        <p>Customer Orders</p>
+        <h2 id="pureOrders">-</h2>
       </div>
 
-      <!-- KPI CARDS -->
-      <section class="kpi-grid">
+      <div class="card">
+        <p>Total Production</p>
+        <h2 id="production">-</h2>
+      </div>
 
-        <article class="kpi-card">
-          <p>Total Revenue</p>
-          <h3 id="totalRevenue">-</h3>
-        </article>
+      <div class="card">
+        <p>Average Order</p>
+        <h2 id="averageOrder">-</h2>
+      </div>
 
-        <article class="kpi-card">
-          <p>Total Expenses</p>
-          <h3 id="totalExpenses">-</h3>
-        </article>
+    </div>
+  </section>
 
-        <article class="kpi-card">
-          <p>Total Production Cost</p>
-          <h3 id="totalCosts">-</h3>
-        </article>
+  <section class="summary">
+    <h3>Product Performance</h3>
 
-        <article class="kpi-card">
-          <p>Preliminary Margin</p>
-          <h3 id="preliminaryMargin">-</h3>
-        </article>
+    <div class="table-wrapper">
+      <table>
+        <thead>
+          <tr>
+            <th>Product</th>
+            <th>Quantity</th>
+          </tr>
+        </thead>
+        <tbody id="products"></tbody>
+      </table>
+    </div>
+  </section>
 
-      </section>
+</div>
 
-      <!-- BUSINESS SUMMARY -->
-      <section class="summary-section">
+<script>
 
-        <h3>Business Summary</h3>
+/* =================================
+   CONFIGURATION
+================================= */
 
-        <div class="summary-grid">
+// Masukkan URL Web App Apps Script.
+// Jangan masukkan URL spreadsheet.
 
-          <div class="summary-card">
-            <p>Total Orders</p>
-            <strong id="totalOrders">-</strong>
-          </div>
+const CONFIG = {
+  apiUrl: "MASUKKAN_URL_WEB_APP_APPS_SCRIPT",
+  defaultYear: 2026
+};
 
-          <div class="summary-card">
-            <p>Own Orders</p>
-            <strong id="ownOrders">-</strong>
-          </div>
 
-          <div class="summary-card">
-            <p>Customer Orders</p>
-            <strong id="pureOrders">-</strong>
-          </div>
+/* =================================
+   FORMATTER
+================================= */
 
-          <div class="summary-card">
-            <p>Total Production</p>
-            <strong id="totalProduction">-</strong>
-          </div>
+function currency(value) {
+  return new Intl.NumberFormat("id-ID", {
+    style: "currency",
+    currency: "IDR",
+    maximumFractionDigits: 0
+  }).format(value || 0);
+}
 
-          <div class="summary-card">
-            <p>Average Order</p>
-            <strong id="averageOrder">-</strong>
-          </div>
+function number(value) {
+  return new Intl.NumberFormat("id-ID")
+    .format(value || 0);
+}
 
-        </div>
 
-      </section>
+/* =================================
+   API REQUEST
+================================= */
 
-      <!-- PRODUCT SUMMARY -->
-      <section class="product-section">
+async function apiRequest(action, year) {
 
-        <h3>Product Performance</h3>
+  const url = new URL(CONFIG.apiUrl);
 
-        <div class="table-wrapper">
+  url.searchParams.set("action", action);
 
-          <table>
+  if (year) {
+    url.searchParams.set("year", year);
+  }
 
-            <thead>
-              <tr>
-                <th>Product</th>
-                <th>Quantity</th>
-              </tr>
-            </thead>
+  const response = await fetch(url.toString());
 
-            <tbody id="productTable">
+  if (!response.ok) {
+    throw new Error("API request failed");
+  }
 
-              <tr>
-                <td colspan="2">Loading...</td>
-              </tr>
+  return await response.json();
+}
 
-            </tbody>
 
-          </table>
+/* =================================
+   CONNECTION
+================================= */
 
-        </div>
+async function checkConnection() {
 
-      </section>
+  try {
 
-    </main>
+    const result = await apiRequest("connection");
 
-    <!-- FOOTER -->
-    <footer>
-      OWN CONVECTION | Business Performance System
-    </footer>
+    document.getElementById("connection").textContent =
+      result.connected ? "● Connected" : "● Disconnected";
 
-  </div>
+  } catch (error) {
 
-  <?!= include('Scripts'); ?>
+    document.getElementById("connection").textContent =
+      "● Connection Error";
+
+    console.error(error);
+
+  }
+
+}
+
+
+/* =================================
+   DASHBOARD
+================================= */
+
+async function loadDashboard(year) {
+
+  const status = document.getElementById("dataStatus");
+
+  status.textContent = "Loading dashboard...";
+
+  try {
+
+    const data = await apiRequest("dashboard", year);
+
+    renderDashboard(data);
+
+  } catch (error) {
+
+    status.textContent =
+      "Unable to load dashboard data.";
+
+    console.error(error);
+
+  }
+
+}
+
+
+/* =================================
+   RENDER
+================================= */
+
+function renderDashboard(data) {
+
+  document.getElementById("revenue").textContent =
+    currency(data.totalRevenue);
+
+  document.getElementById("expenses").textContent =
+    currency(data.totalExpenses);
+
+  document.getElementById("costs").textContent =
+    currency(data.totalCosts);
+
+  document.getElementById("margin").textContent =
+    currency(data.preliminaryMargin);
+
+  document.getElementById("orders").textContent =
+    number(data.totalOrders);
+
+  document.getElementById("ownOrders").textContent =
+    number(data.ownOrders);
+
+  document.getElementById("pureOrders").textContent =
+    number(data.pureOrders);
+
+  document.getElementById("production").textContent =
+    number(data.totalProduction);
+
+  document.getElementById("averageOrder").textContent =
+    currency(data.averageOrder);
+
+  const table = document.getElementById("products");
+
+  table.replaceChildren();
+
+  (data.products || []).forEach(product => {
+
+    const row = document.createElement("tr");
+
+    const name = document.createElement("td");
+    name.textContent = product.name;
+
+    const qty = document.createElement("td");
+    qty.textContent = number(product.qty);
+
+    row.append(name, qty);
+
+    table.appendChild(row);
+
+  });
+
+  status.textContent =
+    "Data: " + data.status + " | Year: " + data.year;
+
+}
+
+
+/* =================================
+   EVENT LISTENERS
+================================= */
+
+document.getElementById("year")
+  .addEventListener("change", function() {
+
+    loadDashboard(Number(this.value));
+
+  });
+
+
+/* =================================
+   INITIALIZATION
+================================= */
+
+window.addEventListener("DOMContentLoaded", function() {
+
+  document.getElementById("year").value =
+    CONFIG.defaultYear;
+
+  checkConnection();
+
+  loadDashboard(CONFIG.defaultYear);
+
+});
+
+</script>
 
 </body>
 </html>
