@@ -1,6 +1,21 @@
-body{
-  padding: 25px;
+<style>
+/* GLOBAL */
+:root {
+  --primary: #183153;
+  --background: #f4f6f9;
 }
-.title {
-	color: #5C6AC4;
+
+/* BODY */
+body {
+  margin: 0;
+  font-family: Arial, sans-serif;
+  background: var(--background);
 }
+
+/* DASHBOARD */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 18px;
+}
+</style>
