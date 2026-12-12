@@ -1,48 +1,157 @@
 
-function apiRequest(action, year) {
+/**
+ * OWN CONVECTION
+ * BUSINESS PERFORMANCE SYSTEM
+ * API BACKEND
+ */
 
-  return new Promise((resolve, reject) => {
+// ======================================
+// MAIN ROUTER
+// ======================================
 
-    const callbackName =
-      "ownCallback_" + Date.now() + "_" +
-      Math.floor(Math.random() * 10000);
+function doGet(e) {
 
-    const script = document.createElement("script");
+  const params = e && e.parameter ? e.parameter : {};
+  const action = params.action;
 
-    const url = new URL(CONFIG.apiUrl);
+  // Jika dipanggil tanpa action, tampilkan halaman HTML.
+  if (!action) {
+    return HtmlService.createTemplateFromFile('Index')
+      .evaluate()
+      .setTitle('OWN CONVECTION | Business Performance')
+      .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+  }
 
-    url.searchParams.set("action", action);
-    url.searchParams.set("callback", callbackName);
+  let result;
 
-    if (year) {
-      url.searchParams.set("year", year);
+  try {
+
+    switch (action) {
+
+      case 'connection':
+        result = getConnectionStatus_();
+        break;
+
+      case 'dashboard':
+        result = getDashboardData_(params.year);
+        break;
+
+      default:
+        throw new Error('Action tidak dikenal: ' + action);
+
     }
 
-    const timeout = setTimeout(() => {
-      cleanup();
-      reject(new Error("API timeout"));
-    }, 15000);
+    return jsonpResponse_(params.callback, {
+      success: true,
+      data: result
+    });
 
-    function cleanup() {
-      clearTimeout(timeout);
-      delete window[callbackName];
-      script.remove();
-    }
+  } catch (error) {
 
-    window[callbackName] = function(data) {
-      cleanup();
-      resolve(data);
-    };
+    return jsonpResponse_(params.callback, {
+      success: false,
+      message: error.message
+    });
 
-    script.onerror = function() {
-      cleanup();
-      reject(new Error("Tidak dapat menghubungi Apps Script"));
-    };
+  }
 
-    script.src = url.toString();
+}
 
-    document.body.appendChild(script);
 
-  });
+// ======================================
+// JSONP RESPONSE
+// ======================================
+
+function jsonpResponse_(callback, data) {
+
+  if (!callback ||
+      !/^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(callback)) {
+
+    return ContentService
+      .createTextOutput(JSON.stringify(data))
+      .setMimeType(ContentService.MimeType.JSON);
+
+  }
+
+  const output =
+    callback + '(' + JSON.stringify(data) + ');';
+
+  return ContentService
+    .createTextOutput(output)
+    .setMimeType(ContentService.MimeType.JAVASCRIPT);
+
+}
+
+
+// ======================================
+// CONNECTION STATUS
+// ======================================
+
+function getConnectionStatus_() {
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+
+  if (!ss) {
+    throw new Error('Spreadsheet tidak ditemukan.');
+  }
+
+  const requiredSheets = [
+    'ORDER',
+    'PENERIMAAN',
+    'KASBON',
+    'PEMBAYARAN',
+    'PENGELUARAN',
+    'CASHFLOW',
+    'LAPORAN',
+    'DASHBOARD'
+  ];
+
+  const available =
+    ss.getSheets().map(sheet => sheet.getName());
+
+  return {
+    connected: true,
+    spreadsheet: ss.getName(),
+
+    sheets: requiredSheets.map(name => ({
+      name: name,
+      exists: available.includes(name)
+    }))
+  };
+
+}
+
+
+// ======================================
+// DASHBOARD DATA
+// ======================================
+
+function getDashboardData_(year) {
+
+  // Sementara memanggil fungsi dashboard lama.
+  // Fungsi ini harus dikembangkan untuk membaca
+  // transaksi asli Google Spreadsheet.
+
+  if (typeof getDashboardData !== 'function') {
+    throw new Error(
+      'Fungsi getDashboardData belum tersedia. ' +
+      'Tambahkan fungsi pengolahan data dashboard.'
+    );
+  }
+
+  return getDashboardData(year);
+
+}
+
+
+// ======================================
+// HTML INCLUDE
+// ======================================
+
+function include(filename) {
+
+  return HtmlService
+    .createHtmlOutputFromFile(filename)
+    .getContent();
 
 }
