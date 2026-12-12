@@ -1,12 +1,170 @@
+
 <!DOCTYPE html>
-<html>
-  <head>
-    <title>Hello,CHELLS!</title>
-    <link rel="stylesheet" href="styles.css" />
-  </head>
-  <body>
-      <h1 class="title">Hello World!</h1>
-      <p id="currentTime"></p>
-      <script src="script.js"></script>
-  </body>
+<html lang="id">
+
+<head>
+  <base target="_top">
+
+  <meta charset="UTF-8">
+  <meta name="viewport"
+        content="width=device-width, initial-scale=1">
+
+  <?!= include('Styles'); ?>
+
+</head>
+
+<body>
+
+  <div class="app-container">
+
+    <!-- HEADER -->
+    <header class="app-header">
+
+      <div class="brand">
+        <div class="brand-logo">OC</div>
+
+        <div>
+          <h1>OWN CONVECTION</h1>
+          <p>Business Performance</p>
+        </div>
+      </div>
+
+      <div class="header-status">
+        <span id="connectionIndicator"
+              class="status-dot"></span>
+
+        <span id="connectionText">
+          Connecting...
+        </span>
+      </div>
+
+    </header>
+
+    <!-- MAIN CONTENT -->
+    <main>
+
+      <section class="page-heading">
+
+        <div>
+          <h2>Business Dashboard</h2>
+          <p>Business performance overview</p>
+        </div>
+
+        <select id="yearSelector"
+                aria-label="Pilih tahun">
+          <option value="2026">2026</option>
+          <option value="2025">2025</option>
+          <option value="2024">2024</option>
+        </select>
+
+      </section>
+
+      <!-- DATA STATUS -->
+      <div id="dataStatus" class="data-status">
+        Loading dashboard...
+      </div>
+
+      <!-- KPI CARDS -->
+      <section class="kpi-grid">
+
+        <article class="kpi-card">
+          <p>Total Revenue</p>
+          <h3 id="totalRevenue">-</h3>
+        </article>
+
+        <article class="kpi-card">
+          <p>Total Expenses</p>
+          <h3 id="totalExpenses">-</h3>
+        </article>
+
+        <article class="kpi-card">
+          <p>Total Production Cost</p>
+          <h3 id="totalCosts">-</h3>
+        </article>
+
+        <article class="kpi-card">
+          <p>Preliminary Margin</p>
+          <h3 id="preliminaryMargin">-</h3>
+        </article>
+
+      </section>
+
+      <!-- BUSINESS SUMMARY -->
+      <section class="summary-section">
+
+        <h3>Business Summary</h3>
+
+        <div class="summary-grid">
+
+          <div class="summary-card">
+            <p>Total Orders</p>
+            <strong id="totalOrders">-</strong>
+          </div>
+
+          <div class="summary-card">
+            <p>Own Orders</p>
+            <strong id="ownOrders">-</strong>
+          </div>
+
+          <div class="summary-card">
+            <p>Customer Orders</p>
+            <strong id="pureOrders">-</strong>
+          </div>
+
+          <div class="summary-card">
+            <p>Total Production</p>
+            <strong id="totalProduction">-</strong>
+          </div>
+
+          <div class="summary-card">
+            <p>Average Order</p>
+            <strong id="averageOrder">-</strong>
+          </div>
+
+        </div>
+
+      </section>
+
+      <!-- PRODUCT SUMMARY -->
+      <section class="product-section">
+
+        <h3>Product Performance</h3>
+
+        <div class="table-wrapper">
+
+          <table>
+
+            <thead>
+              <tr>
+                <th>Product</th>
+                <th>Quantity</th>
+              </tr>
+            </thead>
+
+            <tbody id="productTable">
+
+              <tr>
+                <td colspan="2">Loading...</td>
+              </tr>
+
+            </tbody>
+
+          </table>
+
+        </div>
+
+      </section>
+
+    </main>
+
+    <!-- FOOTER -->
+    <footer>
+      OWN CONVECTION | Business Performance System
+    </footer>
+
+  </div>
+
+  <?!= include('Scripts'); ?>
+
+</body>
 </html>
