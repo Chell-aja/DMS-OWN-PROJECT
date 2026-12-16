@@ -1,0 +1,1108 @@
+const CONFIG = {
+APP_TITLE: 'OWN MAINTENANCE | Business Performance',
+SESSION_SECONDS: 21600, // 6 jam
+MAX_LOGIN_ATTEMPTS: 5,
+LOCK_SECONDS: 900 // 15 menit
+};
+const USER_HEADERS = [
+'USER_ID', 'NAMA', 'USERNAME', 'EMAIL', 'PASSWORD_HASH',
+'SALT', 'ROLE', 'STATUS', 'CREATED_AT', 'CREATED_BY', 'DEFAULT_OU'
+];
+const ORDER_HEADERS = [
+  'ORDER_ID', 'TANGGAL', 'CUSTOMER', 'PRODUK', 'QTY',
+  'NILAI_JASA', 'PENJAHIT', 'TOTAL_UPAH', 'STATUS', 'OU',
+  'INPUT_BY', 'CREATED_AT', 'PELUNASAN_TERJADWAL'
+];
+const PURCHASE_HEADERS = [
+'PURCHASE_ID', 'TANGGAL', 'NO_NOTA', 'ORDER_ID', 'OU',
+'JENIS_BARANG', 'NOMINAL', 'INPUT_BY', 'CREATED_AT', 'JUMLAH'
+];
+const COST_HEADERS = ['COST_ID','TANGGAL','OU','JENIS_PENGELUARAN','CATATAN','NOMINAL','INPUT_BY','CREATED_AT'];
+const PAYMENT_HEADERS = ['PAYMENT_ID','ORDER_ID','TANGGAL_TERIMA','JENIS_PEMBAYARAN','NOMINAL','CATATAN','INPUT_BY','CREATED_AT'];
+const INTERNAL_BILLING_HEADERS = [
+  'BILLING_ID','ORDER_ID','SOURCE_UNIT','TANGGAL','TYPE','QUANTITY','NOTES','NOMINAL',
+  'STATUS','REVISION_NOTE','CREATED_BY','CREATED_AT','CONFIRMED_BY','CONFIRMED_AT','PAID_AT'
+];
+/**
+* Semua role yang sudah login (OWNER, ADMIN, SALES) dapat menginput order.
+* Data disimpan ke sheet ORDER. Kolom INPUT_BY dan CREATED_AT adalah metadata.
+*/
+function createOrder(payload, token) {
+  const actor = getSession_(token);
+  if (!['OWNER','MODERATOR','ADMIN','SALES'].includes(actor.role)) throw new Error('Akses ditolak.');
+  payload = payload || {};
+  const dateText = String(payload.date || '').trim();
+  const customer = String(payload.customer || '').trim();
+  const product = String(payload.product || '').trim();
+  // Kolom internal penjahit dan nilai jasa tidak diinput melalui form Admin.
+  const tailor = '';
+  const qty = Number(payload.qty);
+  const serviceValue = 0;
+  const tailorPay = 0;
+  const status = String(payload.status || '').trim().toUpperCase();
+  const ou = normalizeOU_(payload.ou || 'Own');
+  const typeCustomerRaw = String(payload.typeCustomer || '').trim().toUpperCase();
+  const typeCustomer = ou === 'Own' ? 'Own' : (typeCustomerRaw === 'PERSONAL' ? 'Personal' : typeCustomerRaw === 'VENDOR' ? 'Vendor' : '');
+  const paymentAmount = Number(payload.paymentAmount || 0);
+  const pendingSettlement = Number(payload.pendingSettlement || 0);
+  const paymentMethod = String(payload.paymentMethod || '').trim();
+  const paymentDateText = String(payload.paymentDate || dateText).trim();
+  if (!dateText || !customer || !product || !status) throw new Error('Tanggal, customer, produk, dan status wajib diisi.');
+  if (ou !== 'Own' && !typeCustomer) throw new Error('Tipe Customer wajib dipilih untuk unit Bordir atau Konveksi.');
+  if (!Number.isInteger(qty) || qty <= 0) throw new Error('QTY harus bilangan bulat lebih dari 0.');
+  if (!['DP','LUNAS','BELUM BAYAR'].includes(status)) throw new Error('Status pembayaran tidak valid.');
+  if (status === 'BELUM BAYAR') {
+    if (paymentAmount > 0 || pendingSettlement > 0) throw new Error('Status Belum Bayar tidak boleh memiliki nominal pembayaran.');
+  } else {
+    if (!Number.isFinite(paymentAmount) || paymentAmount <= 0) throw new Error('Nominal pembayaran wajib diisi jika customer sudah membayar.');
+    if (!paymentMethod || !['TRANSFER','CASH'].includes(paymentMethod.toUpperCase())) throw new Error('Pilih metode pembayaran Transfer atau Cash.');
+  }
+  if (!Number.isFinite(pendingSettlement) || pendingSettlement < 0) throw new Error('Nominal pelunasan sementara tidak valid.');
+  if (status !== 'DP' && pendingSettlement > 0) throw new Error('Nominal pelunasan sementara hanya boleh diisi untuk status DP.');
+  function parseDate_(text, label) {
+    const a=String(text||'').split('-').map(Number);
+    if(a.length!==3||!a[0]||!a[1]||!a[2]) throw new Error(label+' tidak valid.');
+    const d=new Date(a[0],a[1]-1,a[2],12,0,0);
+    if(d.getFullYear()!==a[0]||d.getMonth()!==a[1]-1||d.getDate()!==a[2]) throw new Error(label+' tidak valid.');
+    return d;
+  }
+  const date=parseDate_(dateText,'Tanggal order');
+  const paymentDate=status==='BELUM BAYAR'?null:parseDate_(paymentDateText,'Tanggal penerimaan');
+  const lock = LockService.getScriptLock(); lock.waitLock(10000);
+  try {
+    const info=getOrderHeaderInfo_(), sh=info.sheet, start=info.headerRow+1, last=sh.getLastRow();
+    const idCol=info.index('ORDER_ID')+1;
+    const ids=last>=start?sh.getRange(start,idCol,last-start+1,1).getDisplayValues().flat():[];
+    const prefix='ORD-'+Utilities.formatDate(date,Session.getScriptTimeZone(),'yyyyMMdd')+'-';
+    const seq=ids.filter(v=>String(v).indexOf(prefix)===0).length+1;
+    const orderId=prefix+String(seq).padStart(3,'0');
+    const row=Array(sh.getLastColumn()).fill('');
+    const put=(key,val)=>{const i=info.index(key);if(i>=0)row[i]=val;};
+    put('ORDER_ID',orderId); put('TANGGAL',date); put('CUSTOMER',customer);
+    put('PRODUK',product); put('QTY',qty); put('NILAI_JASA',serviceValue);
+    put('PENJAHIT',tailor); put('TOTAL_UPAH',tailorPay); put('STATUS',status);
+    put('OU',ou); put('INPUT_BY',actor.username); put('CREATED_AT',new Date());
+    put('PELUNASAN_TERJADWAL',status==='DP'?pendingSettlement:'');
+    put('TYPE_CUSTOMER',typeCustomer);
+    sh.appendRow(row);
+    let paymentId='';
+    try {
+      if (paymentAmount > 0) {
+        const ps=getPaymentSheet_();
+        const headers=ps.getRange(1,1,1,ps.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase());
+        const pRow=Array(ps.getLastColumn()).fill('');
+        const set=(key,val)=>{const i=headers.indexOf(key);if(i>=0)pRow[i]=val;};
+        paymentId='PAY-'+Utilities.formatDate(paymentDate,Session.getScriptTimeZone(),'yyyyMMdd')+'-'+Utilities.getUuid().slice(0,8).toUpperCase();
+        set('PAYMENT_ID',paymentId); set('ORDER_ID',orderId); set('TANGGAL_TERIMA',paymentDate);
+        set('JENIS_PEMBAYARAN',status==='DP'?'DP':'PELUNASAN'); set('NOMINAL',paymentAmount);
+        set('CATATAN','Metode: '+paymentMethod.toUpperCase()); set('INPUT_BY',actor.username); set('CREATED_AT',new Date());
+        ps.appendRow(pRow);
+      }
+    } catch (paymentError) {
+      sh.deleteRow(sh.getLastRow());
+      throw new Error('Order tidak disimpan karena transaksi PAYMENT gagal: '+paymentError.message);
+    }
+    return {success:true,orderId,paymentId,message:paymentAmount>0?'Order dan pembayaran berhasil disimpan.':'Order berhasil disimpan tanpa pembayaran.'};
+  } finally {lock.releaseLock();}
+}
+function getRecentOrders(token) {
+  const actor=getSession_(token), info=getOrderHeaderInfo_(), sh=info.sheet;
+  const start=info.headerRow+1, last=sh.getLastRow();
+  if(last<start)return [];
+  const values=sh.getRange(start,1,last-start+1,sh.getLastColumn()).getValues();
+  const get=(r,k)=>{const i=info.index(k);return i>=0?r[i]:'';};
+  let rows=values.filter(r=>String(get(r,'ORDER_ID')||'').trim());
+  if(actor.role==='SALES')rows=rows.filter(r=>String(get(r,'INPUT_BY')||'')===actor.username);
+  // TOTAL DP hanya menjumlahkan transaksi DP yang benar-benar tercatat, bukan pelunasan.
+  const paidByOrder={};
+  const paymentSheet=getPaymentSheet_();
+  if(paymentSheet.getLastRow()>=2){
+    const ph=paymentSheet.getRange(1,1,1,paymentSheet.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase());
+    const oi=ph.indexOf('ORDER_ID'), ai=ph.indexOf('NOMINAL'), ti=ph.indexOf('JENIS_PEMBAYARAN');
+    if(oi>=0&&ai>=0&&ti>=0)paymentSheet.getRange(2,1,paymentSheet.getLastRow()-1,paymentSheet.getLastColumn()).getValues().forEach(pr=>{
+      const id=String(pr[oi]||'').trim();
+      const type=String(pr[ti]||'').trim().toUpperCase();
+      if(id&&type==='DP')paidByOrder[id]=(paidByOrder[id]||0)+Number(pr[ai]||0);
+    });
+  }
+  return rows.slice(-100).reverse().map(r=>{
+    const d=get(r,'TANGGAL'), status=String(get(r,'STATUS')||'');
+    const paidAt=get(r,'PELUNASAN_AT');
+    return {
+      orderId:String(get(r,'ORDER_ID')||''),
+      date:d instanceof Date?Utilities.formatDate(d,Session.getScriptTimeZone(),'dd/MM/yyyy'):String(d||''),
+      customer:String(get(r,'CUSTOMER')||''), product:String(get(r,'PRODUK')||''),
+      qty:Number(get(r,'QTY')||0),
+      totalDP:Number(paidByOrder[String(get(r,'ORDER_ID')||'')]||0),
+      businessUnit:String(get(r,'OU')||'Own'),
+      pelunasan:status.toUpperCase()==='LUNAS', status,
+      inputBy:String(get(r,'INPUT_BY')||''), ou:String(get(r,'OU')||''),
+      proofUrl:String(get(r,'BUKTI_PELUNASAN_URL')||''), proofName:String(get(r,'BUKTI_PELUNASAN_NAMA')||''),
+      paidAt:paidAt instanceof Date?Utilities.formatDate(paidAt,Session.getScriptTimeZone(),'dd/MM/yyyy HH:mm'):String(paidAt||'')
+    };
+  });
+}
+function getRecentOrdersDashboard(token) { return getRecentOrders(token); }
+
+function getOrderHeaderInfo_() {
+  const ss=SpreadsheetApp.getActiveSpreadsheet();
+  if(!ss)throw new Error('Spreadsheet tidak ditemukan.');
+  let sh=ss.getSheetByName('ORDER');
+  if(!sh){sh=ss.insertSheet('ORDER');sh.getRange(1,1,1,ORDER_HEADERS.length).setValues([ORDER_HEADERS]);}
+  const scanRows=Math.min(Math.max(sh.getLastRow(),1),10), scanCols=Math.max(sh.getLastColumn(),ORDER_HEADERS.length,1);
+  const scan=sh.getRange(1,1,scanRows,scanCols).getDisplayValues();
+  let headerRow=0;
+  for(let r=0;r<scan.length;r++){
+    const hs=scan[r].map(v=>String(v||'').trim().toUpperCase());
+    if(hs.includes('ORDER_ID')&&hs.includes('CUSTOMER')){headerRow=r+1;break;}
+  }
+  if(!headerRow)throw new Error('Header ORDER tidak ditemukan. Pastikan ada ORDER_ID dan CUSTOMER di 10 baris pertama.');
+  let headers=sh.getRange(headerRow,1,1,Math.max(sh.getLastColumn(),1)).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase());
+  const required=['ORDER_ID','TANGGAL','CUSTOMER','PRODUK','QTY','NILAI_JASA','PENJAHIT','TOTAL_UPAH','STATUS'];
+  const missing=required.filter(h=>!headers.includes(h));
+  if(missing.length)throw new Error('Kolom ORDER belum lengkap: '+missing.join(', '));
+  ['OU','INPUT_BY','CREATED_AT','BUKTI_PELUNASAN_URL','BUKTI_PELUNASAN_NAMA','PELUNASAN_AT','PELUNASAN_TERJADWAL','TYPE_CUSTOMER','STATUS_ORDER'].forEach(h=>{
+    if(!headers.includes(h)){const col=sh.getLastColumn()+1;sh.getRange(headerRow,col).setValue(h);headers.push(h);}
+  });
+  sh.setFrozenRows(headerRow);
+  sh.getRange(headerRow,1,1,sh.getLastColumn()).setFontWeight('bold').setBackground('#356b58').setFontColor('#ffffff');
+  return {sheet:sh,headerRow,headers,index:name=>headers.indexOf(String(name).toUpperCase())};
+}
+function getOrderSheet_(){return getOrderHeaderInfo_().sheet;}
+
+function normalizeOU_(value) {
+const v = String(value || '').trim().toUpperCase();
+if (v === 'OWN') return 'Own';
+if (v === 'KONVEKSI') return 'Konveksi';
+if (v === 'BORDIR') return 'Bordir';
+throw new Error('OU tidak valid.');
+}
+/** Hanya OWNER dan ADMIN yang dapat mengubah status order menjadi LUNAS/CANCEL. */
+/** Owner dan Admin dapat membatalkan order.
+* Pelunasan wajib melalui upload bukti pembayaran.
+*/
+function updateOrderStatus(orderId,status,token){
+ const actor=getSession_(token);
+ if(!['OWNER','MODERATOR','ADMIN'].includes(actor.role))throw new Error('Akses ditolak untuk mengubah status order.');
+ orderId=String(orderId||'').trim();status=String(status||'').trim().toUpperCase();
+ if(!orderId||status!=='CANCEL')throw new Error('Status perubahan tidak valid.');
+ const lock=LockService.getScriptLock();lock.waitLock(10000);
+ try{
+  const info=getOrderHeaderInfo_(),sh=info.sheet,start=info.headerRow+1,last=sh.getLastRow();
+  if(last<start)throw new Error('Data order tidak ditemukan.');
+  const ids=sh.getRange(start,info.index('ORDER_ID')+1,last-start+1,1).getDisplayValues().flat();
+  const idx=ids.findIndex(v=>String(v).trim()===orderId);if(idx<0)throw new Error('Order ID tidak ditemukan: '+orderId);
+  const row=start+idx, col=info.index('STATUS')+1;
+  if(!['DP','BELUM BAYAR'].includes(String(sh.getRange(row,col).getDisplayValue()).trim().toUpperCase()))throw new Error('Hanya order berstatus DP atau Belum Bayar yang dapat dibatalkan.');
+  sh.getRange(row,col).setValue('CANCEL');
+  return {success:true,orderId,status:'CANCEL',message:'Order berhasil dibatalkan.'};
+ }finally{lock.releaseLock();}
+}
+
+function uploadOrderSettlementProof(orderId,filePayload,token){
+ const actor=getSession_(token);
+ if(!['OWNER','MODERATOR','ADMIN'].includes(actor.role))throw new Error('Akses ditolak untuk mengunggah bukti pelunasan.');
+ orderId=String(orderId||'').trim();
+ if(!orderId||!filePayload||!filePayload.base64||!filePayload.mimeType||!filePayload.fileName)throw new Error('Order ID atau file bukti pelunasan tidak valid.');
+ const mime=String(filePayload.mimeType).toLowerCase();
+ if(!['image/jpeg','image/png','application/pdf'].includes(mime))throw new Error('Format file hanya boleh JPG, PNG, atau PDF.');
+ const base64=String(filePayload.base64).replace(/^data:[^;]+;base64,/i,'');
+ if(!base64||Math.floor(base64.length*3/4)>8*1024*1024)throw new Error('Ukuran file maksimal 8 MB.');
+ const lock=LockService.getScriptLock();lock.waitLock(15000);let uploaded=null;
+ try{
+  const info=getOrderHeaderInfo_(),sh=info.sheet,start=info.headerRow+1,last=sh.getLastRow();
+  if(last<start)throw new Error('Data order tidak ditemukan.');
+  const ids=sh.getRange(start,info.index('ORDER_ID')+1,last-start+1,1).getDisplayValues().flat();
+  const idx=ids.findIndex(v=>String(v).trim()===orderId);if(idx<0)throw new Error('Order ID tidak ditemukan.');
+  const row=start+idx,statusCol=info.index('STATUS')+1;
+  const currentStatus=String(sh.getRange(row,statusCol).getDisplayValue()).trim().toUpperCase();
+  if(!['DP','BELUM BAYAR'].includes(currentStatus))throw new Error('Hanya order berstatus DP atau Belum Bayar yang dapat dilunasi.');
+  const bytes=Utilities.base64Decode(base64);if(bytes.length>8*1024*1024)throw new Error('Ukuran file maksimal 8 MB.');
+  const safe=String(filePayload.fileName).replace(/[\\/:*?\"<>|#%{}~&]/g,'_').substring(0,150);
+  const blob=Utilities.newBlob(bytes,mime,safe||'Bukti_Pelunasan');
+  const props=PropertiesService.getScriptProperties();let folder=null,id=props.getProperty('ORDER_PROOF_FOLDER_ID');
+  if(id){try{folder=DriveApp.getFolderById(id);folder.getName();}catch(e){folder=null;}}
+  if(!folder){folder=DriveApp.createFolder('OWN PROJECT - Bukti Pelunasan');props.setProperty('ORDER_PROOF_FOLDER_ID',folder.getId());}
+  uploaded=folder.createFile(blob);
+  sh.getRange(row,info.index('BUKTI_PELUNASAN_URL')+1).setValue(uploaded.getUrl());
+  sh.getRange(row,info.index('BUKTI_PELUNASAN_NAMA')+1).setValue(safe);
+  sh.getRange(row,info.index('PELUNASAN_AT')+1).setValue(new Date());
+  const pendingCol=info.index('PELUNASAN_TERJADWAL');
+  const settlementAmount=currentStatus==='BELUM BAYAR'
+    ? Number(filePayload.amount||0)
+    : (pendingCol>=0?Number(sh.getRange(row,pendingCol+1).getValue()||0):0);
+  if(!Number.isFinite(settlementAmount)||settlementAmount<=0)throw new Error(currentStatus==='BELUM BAYAR'?'Nominal pembayaran wajib diisi.':'Nominal pelunasan belum diisi pada data order. Isi nominal pelunasan sebelum mengonfirmasi Lunas.');
+  const paymentMethod=currentStatus==='BELUM BAYAR'?String(filePayload.paymentMethod||'').trim().toUpperCase():'TRANSFER';
+  if(currentStatus==='BELUM BAYAR'&&!['TRANSFER','CASH'].includes(paymentMethod))throw new Error('Metode pembayaran wajib dipilih.');
+  const paymentSheet=getPaymentSheet_();
+  const ph=paymentSheet.getRange(1,1,1,paymentSheet.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase());
+  const oi=ph.indexOf('ORDER_ID'), ai=ph.indexOf('NOMINAL'), ti=ph.indexOf('JENIS_PEMBAYARAN');
+  let alreadySettled=false;
+  if(paymentSheet.getLastRow()>=2&&oi>=0&&ti>=0)paymentSheet.getRange(2,1,paymentSheet.getLastRow()-1,paymentSheet.getLastColumn()).getValues().forEach(pr=>{if(String(pr[oi]||'').trim()===orderId&&String(pr[ti]||'').trim().toUpperCase()==='PELUNASAN')alreadySettled=true;});
+  if(alreadySettled)throw new Error('Transaksi pelunasan untuk order ini sudah tercatat.');
+  const pRow=Array(paymentSheet.getLastColumn()).fill('');
+  const set=(key,val)=>{const i=ph.indexOf(key);if(i>=0)pRow[i]=val;};
+  set('PAYMENT_ID','PAY-'+Utilities.formatDate(new Date(),Session.getScriptTimeZone(),'yyyyMMdd')+'-'+Utilities.getUuid().slice(0,8).toUpperCase());
+  set('ORDER_ID',orderId);set('TANGGAL_TERIMA',new Date());set('JENIS_PEMBAYARAN','PELUNASAN');set('NOMINAL',settlementAmount);
+  set('CATATAN',currentStatus==='BELUM BAYAR'?'Pembayaran penuh dicatat dari status Belum Bayar. Metode: '+paymentMethod:'Pelunasan dikonfirmasi Admin/Owner berdasarkan upload bukti.');set('INPUT_BY',actor.username);set('CREATED_AT',new Date());
+  paymentSheet.appendRow(pRow);
+  if(pendingCol>=0)sh.getRange(row,pendingCol+1).clearContent();
+  sh.getRange(row,statusCol).setValue('LUNAS');
+  return {success:true,orderId,proofUrl:uploaded.getUrl(),proofName:safe,message:'Bukti pelunasan berhasil diunggah dan nominal pelunasan berhasil dicatat sebagai transaksi PAYMENT.'};
+ }catch(e){if(uploaded){try{uploaded.setTrashed(true);}catch(x){}}throw e;}
+ finally{lock.releaseLock();}
+}
+
+/** Purchasing: satu baris per jenis barang, beberapa baris dapat memakai No. Nota yang sama. */
+function createPurchase(payload, token) {
+  const actor = getSession_(token);
+  if (!['OWNER', 'MODERATOR', 'ADMIN', 'PURCHASING'].includes(actor.role)) {
+    throw new Error('Akses Purchasing hanya untuk Owner, Admin, dan Purchasing.');
+  }
+
+  payload = payload || {};
+  const dateText = String(payload.date || '').trim();
+  const noNota = String(payload.noNota || '').trim();
+  const orderId = String(payload.orderId || '').trim();
+  const ou = normalizeOU_(payload.ou);
+  const items = Array.isArray(payload.items) ? payload.items : [];
+
+  if (!dateText || !noNota || !orderId) {
+    throw new Error('Tanggal, No. Nota, dan ID Order wajib diisi.');
+  }
+  if (!items.length) throw new Error('Tambahkan minimal satu jenis bahan.');
+
+  const dateParts = dateText.split('-').map(Number);
+  if (dateParts.length !== 3) throw new Error('Tanggal tidak valid.');
+  const date = new Date(dateParts[0], dateParts[1] - 1, dateParts[2], 12, 0, 0);
+  if (isNaN(date.getTime()) || date.getFullYear() !== dateParts[0] ||
+      date.getMonth() !== dateParts[1] - 1 || date.getDate() !== dateParts[2]) {
+    throw new Error('Tanggal tidak valid.');
+  }
+
+  const cleanItems = items.map((it, i) => {
+    const name = String((it && it.name) || '').trim();
+    const quantity = Number(it && it.quantity);
+    const amount = Number(String((it && it.amount) || '').replace(/[^0-9]/g, ''));
+    if (!name) throw new Error('Jenis bahan pada baris ' + (i + 1) + ' wajib diisi.');
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      throw new Error('Jumlah bahan pada baris ' + (i + 1) + ' harus bilangan bulat lebih dari 0.');
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('Nominal bahan pada baris ' + (i + 1) + ' harus lebih dari 0.');
+    }
+    return { name, quantity, amount };
+  });
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const orderInfo=getOrderHeaderInfo_();
+    const orderSheet = orderInfo.sheet;
+    const orderStart = orderInfo.headerRow + 1;
+    const orderLast = orderSheet.getLastRow();
+    const orderIdCol = orderInfo.index('ORDER_ID');
+    const orderIds = orderLast >= orderStart && orderIdCol >= 0
+      ? orderSheet.getRange(orderStart, orderIdCol + 1, orderLast - orderStart + 1, 1).getDisplayValues().flat().map(v => String(v || '').trim())
+      : [];
+    if (!orderIds.includes(orderId)) {
+      throw new Error('ID Order tidak ditemukan. Pilih ID Order yang tersedia atau periksa kembali ID manual.');
+    }
+    const orderRows=orderInfo.sheet.getLastRow()>orderInfo.headerRow
+      ? orderInfo.sheet.getRange(orderInfo.headerRow+1,1,orderInfo.sheet.getLastRow()-orderInfo.headerRow,orderInfo.sheet.getLastColumn()).getValues() : [];
+    const oi=orderInfo.index('ORDER_ID'), oui=orderInfo.index('OU');
+    const linked=orderRows.find(r=>String(r[oi]||'').trim()===orderId);
+    const orderOU=linked&&oui>=0&&String(linked[oui]||'').trim()?normalizeOU_(linked[oui]):'Own';
+    if(orderOU!==ou) throw new Error('OU Purchasing harus sama dengan OU pada Order ('+orderOU+').');
+
+    const sh = getPurchaseSheet_();
+    const oldLast = sh.getLastRow();
+    const existingRows = oldLast >= 2
+      ? sh.getRange(2, 1, oldLast - 1, PURCHASE_HEADERS.length).getValues()
+      : [];
+    const sameInvoice = existingRows.find(r =>
+      String(r[2] || '').trim().toUpperCase() === noNota.toUpperCase()
+    );
+    if (sameInvoice &&
+        (String(sameInvoice[3] || '').trim() !== orderId ||
+         String(sameInvoice[4] || '').trim() !== ou)) {
+      throw new Error('No. Nota tersebut sudah terhubung ke ID Order atau OU lain. Gunakan No. Nota yang berbeda atau ID Order yang sama.');
+    }
+
+    const purchaseId = sameInvoice
+      ? String(sameInvoice[0])
+      : 'PUR-' + Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyyMMdd-HHmmss') +
+        '-' + Utilities.getUuid().slice(0, 6).toUpperCase();
+
+    const now = new Date();
+    const rows = cleanItems.map(it => [
+      purchaseId, date, noNota, orderId, ou, it.name,
+      it.amount, actor.username, now, it.quantity
+    ]);
+    sh.getRange(sh.getLastRow() + 1, 1, rows.length, PURCHASE_HEADERS.length).setValues(rows);
+
+    return {
+      success: true,
+      purchaseId: purchaseId,
+      noNota: noNota,
+      itemCount: rows.length,
+      message: 'Data Purchasing berhasil disimpan.'
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+function getPurchaseSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('Spreadsheet tidak ditemukan.');
+  let sh = ss.getSheetByName('PURCHASE');
+  if (!sh) sh = ss.insertSheet('PURCHASE');
+
+  const lastCol = Math.max(sh.getLastColumn(), 1);
+  const existing = sh.getLastRow()
+    ? sh.getRange(1, 1, 1, lastCol).getDisplayValues()[0].map(v => String(v || '').trim())
+    : [];
+
+  if (!existing.length || existing.every(v => !v)) {
+    sh.getRange(1, 1, 1, PURCHASE_HEADERS.length).setValues([PURCHASE_HEADERS]);
+  } else {
+    const baseHeaders = PURCHASE_HEADERS.slice(0, 9);
+    const baseMatches = baseHeaders.every((h, i) => existing[i] === h);
+
+    if (!baseMatches) {
+      // Versi sebelumnya menyimpan satu nota per baris dengan DETAIL_BAHAN berbentuk JSON.
+      const legacyHeaders = [
+        'PURCHASE_ID', 'TANGGAL_INPUT', 'JUMLAH_BARANG', 'ORDER_ID',
+        'NO_NOTA', 'TOTAL_NOMINAL', 'INPUT_BY', 'CREATED_AT', 'DETAIL_BAHAN'
+      ];
+      const isLegacyPurchase = legacyHeaders.every((h, i) => existing[i] === h);
+      const legacyRows = isLegacyPurchase && sh.getLastRow() > 1
+        ? sh.getRange(2, 1, sh.getLastRow() - 1, legacyHeaders.length).getValues()
+        : [];
+
+      // Arsipkan sheet sumber terlebih dahulu agar tidak ada data lama yang hilang.
+      let archiveName = 'PURCHASE_ARSIP_LAMA';
+      let suffix = 2;
+      while (ss.getSheetByName(archiveName)) archiveName = 'PURCHASE_ARSIP_LAMA_' + suffix++;
+      sh.setName(archiveName);
+
+      sh = ss.insertSheet('PURCHASE');
+      sh.getRange(1, 1, 1, PURCHASE_HEADERS.length).setValues([PURCHASE_HEADERS]);
+
+      if (isLegacyPurchase && legacyRows.length) {
+        const migrated = [];
+        legacyRows.forEach(row => {
+          let materials = [];
+          try {
+            materials = JSON.parse(String(row[8] || '[]'));
+          } catch (e) {
+            materials = [];
+          }
+          if (!Array.isArray(materials) || !materials.length) {
+            materials = [{
+              name: 'Data bahan lama',
+              quantity: Number(row[2] || 1)
+            }];
+          }
+
+          const totalNominal = Number(row[5] || 0);
+          materials.forEach((material, index) => {
+            migrated.push([
+              String(row[0] || ''),
+              row[1] instanceof Date ? row[1] : new Date(row[1] || row[7] || new Date()),
+              String(row[4] || ''),
+              String(row[3] || ''),
+              'LEGACY',
+              String((material && material.name) || 'Data bahan lama'),
+              index === 0 ? totalNominal : 0,
+              String(row[6] || ''),
+              row[7] instanceof Date ? row[7] : new Date(),
+              Math.max(0, Number(material && material.quantity) || 0)
+            ]);
+          });
+        });
+        if (migrated.length) {
+          sh.getRange(2, 1, migrated.length, PURCHASE_HEADERS.length).setValues(migrated);
+        }
+      }
+    } else if (!existing.includes('JUMLAH')) {
+      // Tambahkan kolom JUMLAH di ujung agar sembilan kolom lama tetap utuh.
+      sh.getRange(1, sh.getLastColumn() + 1).setValue('JUMLAH');
+    }
+  }
+
+  sh.setFrozenRows(1);
+  const headers = sh.getRange(1, 1, 1, sh.getLastColumn()).getDisplayValues()[0];
+  const quantityCol = headers.indexOf('JUMLAH') + 1;
+  const amountCol = headers.indexOf('NOMINAL') + 1;
+  sh.getRange(1, 1, 1, sh.getLastColumn())
+    .setFontWeight('bold').setBackground('#24415d').setFontColor('#fff');
+  sh.getRange('B:B').setNumberFormat('dd/mm/yyyy');
+  if (amountCol > 0) sh.getRange(1, amountCol, sh.getMaxRows(), 1).setNumberFormat('"Rp" #,##0');
+  if (quantityCol > 0) sh.getRange(1, quantityCol, sh.getMaxRows(), 1).setNumberFormat('#,##0');
+  return sh;
+}
+function getOrderIdOptions(token){
+ const actor=getSession_(token);
+ if(!['OWNER','MODERATOR','ADMIN','PURCHASING'].includes(actor.role))throw new Error('Akses ditolak.');
+ const info=getOrderHeaderInfo_(),sh=info.sheet,start=info.headerRow+1,last=sh.getLastRow();
+ if(last<start)return [];
+ const values=sh.getRange(start,1,last-start+1,sh.getLastColumn()).getValues();
+ const get=(r,k)=>{const i=info.index(k);return i>=0?r[i]:'';};
+ return values.filter(r=>String(get(r,'ORDER_ID')||'').trim()).map(r=>({
+  orderId:String(get(r,'ORDER_ID')).trim(),customer:String(get(r,'CUSTOMER')||''),
+  product:String(get(r,'PRODUK')||''),status:String(get(r,'STATUS')||''),ou:String(get(r,'OU')||'Own')
+ })).reverse();
+}
+
+function getPurchaseOrders(token) {
+  const actor = getSession_(token);
+  if (!['OWNER', 'MODERATOR', 'ADMIN', 'PURCHASING'].includes(actor.role)) {
+    throw new Error('Akses Purchasing ditolak.');
+  }
+
+  const sh = getPurchaseSheet_();
+  const last = sh.getLastRow();
+  if (last < 2) return [];
+
+  const headers = sh.getRange(1, 1, 1, sh.getLastColumn())
+    .getDisplayValues()[0].map(v => String(v || '').trim());
+  const index = name => headers.indexOf(name);
+  const values = sh.getRange(2, 1, last - 1, sh.getLastColumn()).getValues();
+
+  let rows = values.filter(r => r[index('PURCHASE_ID')] || r[index('NO_NOTA')] || r[index('JENIS_BARANG')]);
+  if (actor.role === 'PURCHASING') {
+    rows = rows.filter(r => String(r[index('INPUT_BY')] || '') === actor.username);
+  }
+
+  return rows.reverse().map(r => ({
+    purchaseId: String(r[index('PURCHASE_ID')] || ''),
+    date: r[index('TANGGAL')] instanceof Date
+      ? Utilities.formatDate(r[index('TANGGAL')], Session.getScriptTimeZone(), 'dd/MM/yyyy')
+      : String(r[index('TANGGAL')] || ''),
+    noNota: String(r[index('NO_NOTA')] || ''),
+    orderId: String(r[index('ORDER_ID')] || ''),
+    ou: String(r[index('OU')] || ''),
+    item: String(r[index('JENIS_BARANG')] || ''),
+    amount: Number(r[index('NOMINAL')] || 0),
+    quantity: Number(r[index('JUMLAH')] || 0),
+    inputBy: String(r[index('INPUT_BY')] || '')
+  }));
+}
+function doGet() {
+return HtmlService.createHtmlOutputFromFile('Index')
+.setTitle(CONFIG.APP_TITLE)
+.addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+/**
+* JALANKAN SEKALI DARI EDITOR APPS SCRIPT.
+* Ganti nilai di bawah sebelum menjalankan.
+* Membuat akun OWNER awal. Jika akun owner sudah ada, fungsi akan menolak
+* duplikasi username. Dapat digunakan juga pada instalasi yang sudah punya ADMIN.
+*/
+function setupInitialAdmin() {
+const INITIAL_ADMIN = {
+name: 'Owner OWN CONVECTION',
+username: 'owner',
+email: 'owner@ownconvection.local',
+password: 'ADMIN12345678'
+};
+if (INITIAL_ADMIN.password.length < 12) {
+throw new Error('Password awal minimal 12 karakter.');
+}
+const props = PropertiesService.getScriptProperties();
+const sheet = getUsersSheet_();
+// Aman dijalankan pada instalasi baru maupun instalasi yang sebelumnya
+// sudah memiliki akun ADMIN. Username owner tetap harus unik.
+const username = normalizeUsername_(INITIAL_ADMIN.username);
+if (findUserByUsername_(sheet, username)) {
+throw new Error('Username admin sudah terdaftar.');
+}
+const salt = Utilities.getUuid() + Utilities.getUuid();
+const hash = hashPassword_(INITIAL_ADMIN.password, salt);
+const userId = Utilities.getUuid();
+sheet.appendRow([
+userId, INITIAL_ADMIN.name, username, INITIAL_ADMIN.email,
+hash, salt, 'OWNER', 'ACTIVE', new Date(), 'SYSTEM', 'Own'
+]);
+props.setProperty('INITIAL_OWNER_CREATED', 'YES');
+Logger.log('Akun OWNER awal berhasil dibuat. Username: ' + username);
+}
+function login(username, password) {
+username = normalizeUsername_(username);
+password = String(password || '');
+if (!username || !password) {
+throw new Error('Username dan password wajib diisi.');
+}
+const cache = CacheService.getScriptCache();
+const lockKey = 'LOGIN_LOCK_' + digestText_(username);
+const attemptsKey = 'LOGIN_ATTEMPTS_' + digestText_(username);
+if (cache.get(lockKey)) {
+throw new Error('Terlalu banyak percobaan login. Coba lagi dalam 15 menit.');
+}
+const sheet = getUsersSheet_();
+const user = findUserByUsername_(sheet, username);
+if (!user || user.status !== 'ACTIVE' ||
+hashPassword_(password, user.salt) !== user.passwordHash) {
+const attempts = Number(cache.get(attemptsKey) || 0) + 1;
+cache.put(attemptsKey, String(attempts), CONFIG.LOCK_SECONDS);
+if (attempts >= CONFIG.MAX_LOGIN_ATTEMPTS) {
+cache.put(lockKey, '1', CONFIG.LOCK_SECONDS);
+cache.remove(attemptsKey);
+}
+throw new Error('Username atau password tidak sesuai, atau akun belum aktif.');
+}
+cache.remove(attemptsKey);
+cache.remove(lockKey);
+const token = Utilities.getUuid() + Utilities.getUuid();
+const session = {
+userId: user.userId,
+username: user.username,
+name: user.name,
+role: user.role,
+defaultOU: user.defaultOU || 'Own'
+};
+cache.put('SESSION_' + token, JSON.stringify(session), CONFIG.SESSION_SECONDS);
+return {
+token: token,
+user: {
+name: user.name,
+username: user.username,
+role: user.role,
+defaultOU: user.defaultOU || 'Own'
+}
+};
+}
+function logout(token) {
+if (token) CacheService.getScriptCache().remove('SESSION_' + String(token));
+return { success: true };
+}
+function getCurrentUser(token) {
+const session = getSession_(token);
+return {
+name: session.name,
+username: session.username,
+role: session.role,
+defaultOU: session.defaultOU || 'Own'
+};
+}
+/**
+* Admin membuat akun. Role yang diperbolehkan: ADMIN atau STAFF.
+* Tidak ada registrasi publik.
+*/
+function createUser(payload, token) {
+  const actor = getSession_(token);
+  if (!['OWNER','MODERATOR'].includes(actor.role)) {
+    throw new Error('Akses ditolak. Hanya Owner atau Moderator yang dapat membuat akun.');
+  }
+  payload = payload || {};
+  const name = String(payload.name || '').trim();
+  const username = normalizeUsername_(payload.username);
+  const email = String(payload.email || '').trim();
+  const password = String(payload.password || '');
+  const role = String(payload.role || 'SALES').toUpperCase();
+  const defaultOU = role === 'OWNER' ? normalizeOU_(payload.defaultOU || '') : '';
+
+  if (!name || !username || !password) {
+    throw new Error('Nama, username, dan password wajib diisi.');
+  }
+  if (!/^[a-z0-9._-]{4,30}$/.test(username)) {
+    throw new Error('Username harus 4–30 karakter: huruf kecil, angka, titik, garis bawah, atau strip.');
+  }
+  if (password.length < 12) throw new Error('Password minimal 12 karakter.');
+
+  if (!['OWNER', 'MODERATOR', 'ADMIN', 'SALES', 'PURCHASING'].includes(role)) {
+    throw new Error('Role akun tidak valid.');
+  }
+
+  const sheet = getUsersSheet_();
+  if (findUserByUsername_(sheet, username)) throw new Error('Username sudah digunakan.');
+
+  const salt = Utilities.getUuid() + Utilities.getUuid();
+  const hash = hashPassword_(password, salt);
+  const userId = Utilities.getUuid();
+  sheet.appendRow([
+    userId, name, username, email, hash, salt, role,
+    'ACTIVE', new Date(), actor.username, defaultOU
+  ]);
+  return { success: true, message: 'Akun ' + username + ' (' + role + ') berhasil dibuat.' };
+}
+function getUsers(token) {
+const actor = getSession_(token);
+if (!['OWNER','MODERATOR'].includes(actor.role)) {
+throw new Error('Akses ditolak. Manajemen akun hanya tersedia untuk Owner atau Moderator.');
+}
+const sheet = getUsersSheet_();
+const values = sheet.getDataRange().getValues();
+if (values.length < 2) return [];
+return values.slice(1).filter(row => {
+if (!row[0]) return false;
+const targetRole = String(row[6] || '').toUpperCase();
+// Admin hanya boleh melihat dan mengelola akun SALES.
+return ['OWNER','MODERATOR'].includes(actor.role) || targetRole === 'SALES';
+}).map(row => ({
+userId: String(row[0]),
+name: String(row[1]),
+username: String(row[2]),
+email: String(row[3] || ''),
+role: String(row[6]),
+defaultOU: String(row[10] || 'Own'),
+status: String(row[7]),
+createdAt: row[8] instanceof Date
+? Utilities.formatDate(row[8], Session.getScriptTimeZone(), 'dd/MM/yyyy HH:mm')
+: String(row[8] || '')
+}));
+}
+function setUserStatus(userId, status, token) {
+const actor = getSession_(token);
+if (!['OWNER','MODERATOR'].includes(actor.role)) {
+throw new Error('Akses ditolak. Pengelolaan status akun hanya tersedia untuk Owner atau Moderator.');
+}
+status = String(status || '').toUpperCase();
+if (!['ACTIVE', 'INACTIVE'].includes(status)) {
+throw new Error('Status tidak valid.');
+}
+const sheet = getUsersSheet_();
+const values = sheet.getDataRange().getValues();
+for (let i = 1; i < values.length; i++) {
+if (String(values[i][0]) === String(userId)) {
+const targetUsername = String(values[i][2]).toLowerCase();
+const targetRole = String(values[i][6] || '').toUpperCase();
+if (targetUsername === actor.username && status === 'INACTIVE') {
+throw new Error('Anda tidak dapat menonaktifkan akun sendiri.');
+}
+if (actor.role === 'ADMIN' && targetRole !== 'SALES') {
+throw new Error('Admin hanya dapat mengaktifkan atau menonaktifkan akun Sales.');
+}
+if (targetRole === 'OWNER' && status === 'INACTIVE') {
+throw new Error('Akun Owner utama tidak dapat dinonaktifkan melalui menu ini.');
+}
+sheet.getRange(i + 1, 8).setValue(status);
+return { success: true };
+}
+}
+throw new Error('Akun tidak ditemukan.');
+}
+/* =========================
+DASHBOARD DATA — LIVE FROM MANAGEMENT WORKBOOK
+Revenue is recognized by PAYMENT.TANGGAL_TERIMA.
+HPP / direct cost is PURCHASE (OU=Own).
+Operating expenses are COST (OU=Own). Gross profit = revenue - HPP; net profit = gross profit - operating expenses.
+========================= */
+function getDashboardData(year, token, ouValue) {
+  const session = getSession_(token);
+  if (!['OWNER','MODERATOR'].includes(session.role)) throw new Error('Akses ditolak. Dashboard hanya tersedia untuk Owner atau Moderator.');
+  const selectedYear = Number(year) || new Date().getFullYear();
+  const selectedOU = normalizeOU_(ouValue || 'Own');
+  const months = ['Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
+  const revenue = Array(12).fill(0), cogs = Array(12).fill(0);
+  const operatingExpenses = Array(12).fill(0), expenses = Array(12).fill(0);
+  const totalBy = arr => arr.reduce((a,b)=>a+b,0);
+  const validDate = d => d instanceof Date && !isNaN(d.getTime()) && d.getFullYear() === selectedYear;
+  const cancelled = new Set(['CANCEL','CANCELLED','BATAL','DIBATALKAN']);
+
+  // Baca ORDER sekali. Hasil yang sama dipakai untuk filter pembayaran dan KPI produksi.
+  const orderInfo = getOrderHeaderInfo_();
+  const os = orderInfo.sheet, headerRow = orderInfo.headerRow;
+  const orderRows = os.getLastRow() > headerRow
+    ? os.getRange(headerRow + 1, 1, os.getLastRow() - headerRow, os.getLastColumn()).getValues()
+    : [];
+  const idx = key => orderInfo.index(key);
+  const oi = idx('ORDER_ID'), oui = idx('OU'), si = idx('STATUS');
+  const qtyi = idx('QTY'), producti = idx('PRODUK');
+  const orderOUById = Object.create(null);
+  const orders = [];
+  orderRows.forEach(r => {
+    const id = String(r[oi] || '').trim();
+    if (!id || cancelled.has(String(r[si] || '').trim().toUpperCase())) return;
+    const rowOU = oui >= 0 && String(r[oui] || '').trim() ? normalizeOU_(r[oui]) : 'Own';
+    orderOUById[id] = rowOU;
+    if (rowOU === selectedOU) orders.push(r);
+  });
+
+  // PAYMENT tidak menyimpan OU; relasikan melalui ORDER_ID.
+  const payment = getPaymentSheet_();
+  const ph = payment.getRange(1,1,1,Math.max(payment.getLastColumn(),1)).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase());
+  const pDate = ph.indexOf('TANGGAL_TERIMA'), pAmount = ph.indexOf('NOMINAL'), pOrder = ph.indexOf('ORDER_ID');
+  if (payment.getLastRow() >= 2 && pDate >= 0 && pAmount >= 0 && pOrder >= 0) {
+    payment.getRange(2,1,payment.getLastRow()-1,payment.getLastColumn()).getValues().forEach(r => {
+      const d = r[pDate], amount = Number(r[pAmount] || 0), orderId = String(r[pOrder] || '').trim();
+      if (validDate(d) && orderOUById[orderId] === selectedOU && Number.isFinite(amount) && amount > 0) revenue[d.getMonth()] += amount;
+    });
+  }
+
+  // Internal Billing yang sudah dibayar dihitung sebagai pendapatan unit sumber.
+  // Biaya pasangannya dicatat terpisah pada COST milik OWN Main oleh confirmAndPayInternalBilling.
+  if (selectedOU === 'Bordir' || selectedOU === 'Konveksi') {
+    const billing = getInternalBillingSheet_();
+    if (billing.getLastRow() >= 2) {
+      const bh = billing.getRange(1,1,1,billing.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase());
+      const bDate = bh.indexOf('PAID_AT'), bUnit = bh.indexOf('SOURCE_UNIT'), bAmount = bh.indexOf('NOMINAL'), bStatus = bh.indexOf('STATUS');
+      if (bDate >= 0 && bUnit >= 0 && bAmount >= 0 && bStatus >= 0) {
+        billing.getRange(2,1,billing.getLastRow()-1,billing.getLastColumn()).getValues().forEach(r => {
+          const d = r[bDate], unit = String(r[bUnit] || '').trim(), amount = Number(r[bAmount] || 0);
+          if (String(r[bStatus] || '').toUpperCase() === 'DONE' && unit === selectedOU && validDate(d) && Number.isFinite(amount) && amount > 0) revenue[d.getMonth()] += amount;
+        });
+      }
+    }
+  }
+
+  const purchase = getPurchaseSheet_();
+  if (purchase.getLastRow() >= 2) {
+    const h = purchase.getRange(1,1,1,purchase.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase());
+    const di = h.indexOf('TANGGAL'), oui2 = h.indexOf('OU'), ai = h.indexOf('NOMINAL');
+    if (di >= 0 && ai >= 0) purchase.getRange(2,1,purchase.getLastRow()-1,purchase.getLastColumn()).getValues().forEach(r => {
+      const d = r[di], ou = oui2 >= 0 ? String(r[oui2] || '').trim() : 'Own', amount = Number(r[ai] || 0);
+      if (validDate(d) && normalizeOU_(ou || 'Own') === selectedOU && Number.isFinite(amount) && amount > 0) cogs[d.getMonth()] += amount;
+    });
+  }
+
+  const cost = getCostSheet_();
+  if (cost.getLastRow() >= 2) {
+    const h = cost.getRange(1,1,1,cost.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase());
+    const di = h.indexOf('TANGGAL'), oui2 = h.indexOf('OU'), ai = h.indexOf('NOMINAL');
+    if (di >= 0 && ai >= 0) cost.getRange(2,1,cost.getLastRow()-1,cost.getLastColumn()).getValues().forEach(r => {
+      const d = r[di], ou = oui2 >= 0 ? String(r[oui2] || '').trim() : 'Own', amount = Number(r[ai] || 0);
+      if (validDate(d) && normalizeOU_(ou || 'Own') === selectedOU && Number.isFinite(amount) && amount > 0) operatingExpenses[d.getMonth()] += amount;
+    });
+  }
+
+  const totalOrders = orders.length;
+  const totalProduction = orders.reduce((sum,r) => sum + Math.max(0,Number(r[qtyi] || 0)),0);
+  const grossProfit = revenue.map((v,i)=>v-cogs[i]);
+  const netProfit = grossProfit.map((v,i)=>v-operatingExpenses[i]);
+  for (let i=0;i<12;i++) expenses[i] = cogs[i] + operatingExpenses[i];
+  const totalRevenue = totalBy(revenue), totalExpenses = totalBy(expenses);
+  const totalGrossProfit = totalBy(grossProfit), totalNetProfit = totalBy(netProfit);
+  const productsMap = {Kaos:0,Jacket:0,'Kemeja / PDH':0,'Tote Bag':0,Lainnya:0};
+  orders.forEach(r => {
+    const raw = String(r[producti] || '').trim().toLowerCase();
+    let category = 'Lainnya';
+    if (/kaos|t-shirt|tshirt|tee\b|polo/.test(raw)) category = 'Kaos';
+    else if (/jacket|jaket|hoodie|varsity|windbreaker|coach jacket/.test(raw)) category = 'Jacket';
+    else if (/kemeja|pdh|shirt|wearpack/.test(raw)) category = 'Kemeja / PDH';
+    else if (/tote\s?bag|totebag/.test(raw)) category = 'Tote Bag';
+    productsMap[category] += Math.max(0,Number(r[qtyi] || 0));
+  });
+  const products = Object.keys(productsMap).map(name=>({name,qty:productsMap[name]})).filter(p=>p.qty>0).sort((a,b)=>b.qty-a.qty);
+  return {year:selectedYear,months,revenue,expenses,cogs,operatingExpenses,grossProfit,netProfit,totalRevenue,totalExpenses,totalGrossProfit,totalNetProfit,totalTailor:0,totalCosts:totalExpenses,preliminaryMargin:totalNetProfit,ownMain:0,customerPure:0,totalOrders,totalProduction,averageOrder:totalOrders?Math.round(totalRevenue/totalOrders):0,ownOrders:0,pureOrders:0,products,status:'LIVE DATA'};
+}
+
+/* =========================
+ORDER PERFORMANCE — FILTER BY YEAR / MONTH
+========================= */
+function getOrderPerformanceData(year, month, token, ouValue) {
+  const session=getSession_(token);
+  if(!['OWNER','MODERATOR'].includes(session.role)) throw new Error('Akses ditolak. Order Performance hanya tersedia untuk Owner atau Moderator.');
+  const selectedYear=Number(year)||new Date().getFullYear();
+  const selectedMonth=Number(month)||0; // 0 = seluruh bulan dalam tahun terpilih
+  const selectedOU=normalizeOU_(ouValue||'Own');
+  if(!Number.isInteger(selectedYear)||selectedYear<2000||selectedYear>2100) throw new Error('Tahun filter tidak valid.');
+  if(!Number.isInteger(selectedMonth)||selectedMonth<0||selectedMonth>12) throw new Error('Bulan filter tidak valid.');
+  const info=getOrderHeaderInfo_(), sh=info.sheet, headerRow=info.headerRow;
+  const qtyIndex=info.index('QTY'), dateIndex=info.index('TANGGAL'), idIndex=info.index('ORDER_ID'), statusIndex=info.index('STATUS'), productIndex=info.index('PRODUK'), ouIndex=info.index('OU');
+  if(sh.getLastRow()<=headerRow) return {year:selectedYear,month:selectedMonth,totalOrders:0,totalProduction:0,categoryCount:0,products:[]};
+  const rows=sh.getRange(headerRow+1,1,sh.getLastRow()-headerRow,sh.getLastColumn()).getValues();
+  const included=rows.filter(r=>{
+    const id=String(r[idIndex]||'').trim();
+    const status=String(r[statusIndex]||'').trim().toUpperCase();
+    const d=r[dateIndex];
+    if(!id||['CANCEL','CANCELLED','BATAL','DIBATALKAN'].includes(status)) return false;
+    const rowOU=ouIndex>=0&&String(r[ouIndex]||'').trim()?normalizeOU_(r[ouIndex]):'Own';
+    if(rowOU!==selectedOU)return false;
+    if(!(d instanceof Date)||isNaN(d.getTime())||d.getFullYear()!==selectedYear) return false;
+    return selectedMonth===0||d.getMonth()+1===selectedMonth;
+  });
+  const categories={Kaos:0,Jacket:0,'Kemeja / PDH':0,'Tote Bag':0,Lainnya:0};
+  included.forEach(r=>{
+    const raw=String(r[productIndex]||'').trim().toLowerCase();
+    let category='Lainnya';
+    if(/kaos|t-shirt|tshirt|tee\b|polo/.test(raw)) category='Kaos';
+    else if(/jacket|jaket|hoodie|varsity|windbreaker|coach jacket/.test(raw)) category='Jacket';
+    else if(/kemeja|pdh|shirt|wearpack/.test(raw)) category='Kemeja / PDH';
+    else if(/tote\s?bag|totebag/.test(raw)) category='Tote Bag';
+    categories[category]+=Math.max(0,Number(r[qtyIndex]||0));
+  });
+  const products=Object.keys(categories).map(name=>({name,qty:categories[name]})).filter(p=>p.qty>0).sort((a,b)=>b.qty-a.qty);
+  return {year:selectedYear,month:selectedMonth,totalOrders:included.length,totalProduction:included.reduce((sum,r)=>sum+Math.max(0,Number(r[qtyIndex]||0)),0),categoryCount:products.length,products};
+}
+
+/* =========================
+PRIVATE HELPERS
+========================= */
+function getUsersSheet_() {
+const ss = SpreadsheetApp.getActiveSpreadsheet();
+if (!ss) throw new Error('Spreadsheet tidak ditemukan. Pastikan Apps Script terikat ke Google Sheet.');
+let sheet = ss.getSheetByName('USERS');
+if (!sheet) {
+sheet = ss.insertSheet('USERS');
+sheet.getRange(1, 1, 1, USER_HEADERS.length).setValues([USER_HEADERS]);
+sheet.setFrozenRows(1);
+sheet.getRange(1, 1, 1, USER_HEADERS.length)
+.setFontWeight('bold')
+.setBackground('#172033')
+.setFontColor('#ffffff');
+}
+// Tambahkan DEFAULT_OU di ujung kanan jika sheet lama belum memilikinya.
+// Tidak menghapus, memindahkan, atau menulis ulang data akun yang sudah ada.
+const headers = sheet.getRange(1, 1, 1, Math.max(sheet.getLastColumn(), 1)).getDisplayValues()[0]
+  .map(v => String(v || '').trim().toUpperCase());
+if (!headers.includes('DEFAULT_OU')) {
+  const col = sheet.getLastColumn() + 1;
+  sheet.getRange(1, col).setValue('DEFAULT_OU')
+    .setFontWeight('bold').setBackground('#172033').setFontColor('#ffffff');
+}
+return sheet;
+}
+function findUserByUsername_(sheet, username) {
+const values = sheet.getDataRange().getValues();
+const headers = values.length ? values[0].map(v => String(v || '').trim().toUpperCase()) : [];
+const col = name => headers.indexOf(name);
+const at = (row, name, fallback) => row[col(name) >= 0 ? col(name) : fallback];
+for (let i = 1; i < values.length; i++) {
+if (normalizeUsername_(at(values[i], 'USERNAME', 2)) === username) {
+const rawOU = String(at(values[i], 'DEFAULT_OU', -1) || '').trim().toUpperCase();
+const defaultOU = rawOU === 'BORDIR' ? 'Bordir' : rawOU === 'KONVEKSI' ? 'Konveksi' : 'Own';
+return {
+row: i + 1,
+userId: String(at(values[i], 'USER_ID', 0)),
+name: String(at(values[i], 'NAMA', 1)),
+username: String(at(values[i], 'USERNAME', 2)),
+email: String(at(values[i], 'EMAIL', 3) || ''),
+passwordHash: String(at(values[i], 'PASSWORD_HASH', 4)),
+salt: String(at(values[i], 'SALT', 5)),
+role: String(at(values[i], 'ROLE', 6) || 'STAFF').toUpperCase(),
+status: String(at(values[i], 'STATUS', 7) || 'INACTIVE').toUpperCase(),
+defaultOU
+};
+}
+}
+return null;
+}
+
+function getSession_(token) {
+if (!token) throw new Error('Sesi tidak ditemukan. Silakan login kembali.');
+const raw = CacheService.getScriptCache().get('SESSION_' + String(token));
+if (!raw) throw new Error('Sesi berakhir. Silakan login kembali.');
+return JSON.parse(raw);
+}
+function normalizeUsername_(value) {
+return String(value || '').trim().toLowerCase();
+}
+function digestText_(text) {
+return bytesToHex_(Utilities.computeDigest(
+Utilities.DigestAlgorithm.SHA_256, String(text), Utilities.Charset.UTF_8
+));
+}
+function hashPassword_(password, salt) {
+let value = String(password) + String(salt);
+for (let i = 0; i < 10000; i++) {
+value = bytesToHex_(Utilities.computeDigest(
+Utilities.DigestAlgorithm.SHA_256, value, Utilities.Charset.UTF_8
+));
+}
+return value;
+}
+function bytesToHex_(bytes) {
+return bytes.map(byte => {
+const value = (byte < 0 ? byte + 256 : byte).toString(16);
+return value.length === 1 ? '0' + value : value;
+}).join('');
+}
+
+
+/* =========================================================
+ * INTERNAL BILLING — OWN BORDIR <-> OWN MAIN
+ * One Apps Script project and one Google Spreadsheet.
+ * =======================================================*/
+function getInternalBillingSheet_() {
+  const ss=SpreadsheetApp.getActiveSpreadsheet();
+  if(!ss) throw new Error('Spreadsheet tidak ditemukan.');
+  let sh=ss.getSheetByName('INTERNAL_BILLING');
+  if(!sh){sh=ss.insertSheet('INTERNAL_BILLING');sh.getRange(1,1,1,INTERNAL_BILLING_HEADERS.length).setValues([INTERNAL_BILLING_HEADERS]);}
+  let h=sh.getRange(1,1,1,Math.max(sh.getLastColumn(),1)).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase());
+  INTERNAL_BILLING_HEADERS.forEach(k=>{if(!h.includes(k)){sh.getRange(1,sh.getLastColumn()+1).setValue(k);h.push(k);}});
+  sh.setFrozenRows(1);sh.getRange(1,1,1,sh.getLastColumn()).setFontWeight('bold').setBackground('#24415d').setFontColor('#fff');
+  return sh;
+}
+function getOrderFinancialInfo_(orderId) {
+  const info=getOrderHeaderInfo_(),sh=info.sheet,start=info.headerRow+1,last=sh.getLastRow();
+  if(last<start)throw new Error('Order tidak ditemukan.');
+  const ids=sh.getRange(start,info.index('ORDER_ID')+1,last-start+1,1).getDisplayValues().flat();
+  const pos=ids.findIndex(v=>String(v||'').trim()===orderId);
+  if(pos<0)throw new Error('Order ID tidak ditemukan: '+orderId);
+  const row=sh.getRange(start+pos,1,1,sh.getLastColumn()).getValues()[0],get=k=>{const i=info.index(k);return i>=0?row[i]:'';};
+  if(normalizeOU_(get('OU')||'Own')!=='Own')throw new Error('Internal Billing hanya menerima Order ID milik OWN Main.');
+  const payment=getPaymentSheet_(),ph=payment.getRange(1,1,1,payment.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase()),pi=k=>ph.indexOf(k);
+  let receivedDP=0;
+  if(payment.getLastRow()>=2)payment.getRange(2,1,payment.getLastRow()-1,payment.getLastColumn()).getValues().forEach(r=>{
+    if(String(r[pi('ORDER_ID')]||'').trim()===orderId&&String(r[pi('JENIS_PEMBAYARAN')]||'').toUpperCase()==='DP')receivedDP+=Number(r[pi('NOMINAL')]||0);
+  });
+  const billing=getInternalBillingSheet_(),bh=billing.getRange(1,1,1,billing.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase()),bi=k=>bh.indexOf(k);
+  let usedDP=0;
+  if(billing.getLastRow()>=2)billing.getRange(2,1,billing.getLastRow()-1,billing.getLastColumn()).getValues().forEach(r=>{
+    if(String(r[bi('ORDER_ID')]||'').trim()===orderId&&String(r[bi('STATUS')]||'').toUpperCase()==='DONE')usedDP+=Number(r[bi('NOMINAL')]||0);
+  });
+  return {orderId,customer:String(get('CUSTOMER')||''),product:String(get('PRODUK')||''),receivedDP,usedDP,availableDP:Math.max(0,receivedDP-usedDP)};
+}
+function getBillingOrderInfo(orderId,token){
+  const actor=getSession_(token);if(!['OWNER','MODERATOR'].includes(actor.role))throw new Error('Akses Internal Billing ditolak.');
+  return getOrderFinancialInfo_(String(orderId||'').trim());
+}
+function createInternalBilling(payload,token){
+  const actor=getSession_(token);if(!['OWNER','MODERATOR'].includes(actor.role))throw new Error('Akses Internal Billing ditolak.');
+  payload=payload||{};const sourceUnit=String(payload.sourceUnit||'').trim();const orderId=String(payload.orderId||'').trim(),type=String(payload.type||'').trim(),notes=String(payload.notes||'').trim(),qty=Number(payload.quantity),amount=Number(payload.amount);
+  if(!['Bordir','Konveksi'].includes(sourceUnit))throw new Error('Unit penagih harus Bordir atau Konveksi.');
+  if(!orderId||!type||!notes)throw new Error('Order ID, Type, dan Notes wajib diisi.');
+  if(!Number.isInteger(qty)||qty<=0)throw new Error('Quantity harus bilangan bulat lebih dari 0.');
+  if(!Number.isFinite(amount)||amount<=0)throw new Error('Nominal tagihan harus lebih dari 0.');
+  getOrderFinancialInfo_(orderId);
+  const lock=LockService.getScriptLock();lock.waitLock(10000);
+  try{
+    const sh=getInternalBillingSheet_(),now=new Date(),id='BILL-'+Utilities.formatDate(now,Session.getScriptTimeZone(),'yyyyMMdd')+'-'+Utilities.getUuid().slice(0,8).toUpperCase();
+    const rec={BILLING_ID:id,ORDER_ID:orderId,SOURCE_UNIT:sourceUnit,TANGGAL:now,TYPE:type,QUANTITY:qty,NOTES:notes,NOMINAL:amount,STATUS:'PENDING',REVISION_NOTE:'',CREATED_BY:actor.username,CREATED_AT:now,CONFIRMED_BY:'',CONFIRMED_AT:'',PAID_AT:''};
+    const h=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase());
+    sh.appendRow(h.map(k=>Object.prototype.hasOwnProperty.call(rec,k)?rec[k]:''));
+    return {success:true,billingId:id,message:'Tagihan berhasil dikirim ke OWN Main.'};
+  }finally{lock.releaseLock();}
+}
+function getInternalBillingData(ouValue,token){
+  const actor=getSession_(token);if(!['OWNER','MODERATOR'].includes(actor.role))throw new Error('Akses Internal Billing ditolak.');
+  const sh=getInternalBillingSheet_();if(sh.getLastRow()<2)return{pending:[],history:[]};
+  const h=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase()),ix=k=>h.indexOf(k);
+  const rows=sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getValues();
+  const history=rows.map(r=>({billingId:String(r[ix('BILLING_ID')]||''),orderId:String(r[ix('ORDER_ID')]||''),sourceUnit:String(r[ix('SOURCE_UNIT')]||'Bordir'),date:r[ix('TANGGAL')] instanceof Date?Utilities.formatDate(r[ix('TANGGAL')],Session.getScriptTimeZone(),'yyyy-MM-dd'):String(r[ix('TANGGAL')]||''),type:String(r[ix('TYPE')]||''),quantity:Number(r[ix('QUANTITY')]||0),notes:String(r[ix('NOTES')]||''),amount:Number(r[ix('NOMINAL')]||0),status:String(r[ix('STATUS')]||''),revisionNote:String(r[ix('REVISION_NOTE')]||'')})).filter(x=>x.billingId).reverse();
+  const selected=String(ouValue||'ALL').trim();
+  const filtered=selected==='ALL'?history:history.filter(x=>x.sourceUnit===selected);
+  return{pending:filtered.filter(x=>['PENDING','RESUBMITTED','REVISION'].includes(x.status)),history:filtered};
+}
+function requestInternalBillingRevision(billingId,note,token){
+  const actor=getSession_(token);if(!['OWNER','MODERATOR'].includes(actor.role))throw new Error('Akses Internal Billing ditolak.');
+  billingId=String(billingId||'').trim();note=String(note||'').trim();if(!billingId||!note)throw new Error('Billing ID dan alasan revisi wajib diisi.');
+  const lock=LockService.getScriptLock();lock.waitLock(10000);
+  try{const sh=getInternalBillingSheet_(),h=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase()),ix=k=>h.indexOf(k),rows=sh.getLastRow()>=2?sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getValues():[],p=rows.findIndex(r=>String(r[ix('BILLING_ID')]||'')===billingId);if(p<0)throw new Error('Tagihan tidak ditemukan.');if(!['PENDING','RESUBMITTED'].includes(String(rows[p][ix('STATUS')]||'')))throw new Error('Status tagihan tidak dapat direvisi.');sh.getRange(p+2,ix('STATUS')+1).setValue('REVISION');sh.getRange(p+2,ix('REVISION_NOTE')+1).setValue(note);return{success:true,message:'Permintaan revisi dikirim ke '+String(sh.getRange(p+2,ix('SOURCE_UNIT')+1).getValue()||'unit penagih')+'.'};}finally{lock.releaseLock();}
+}
+function resubmitInternalBilling(billingId,payload,token){
+  const actor=getSession_(token);if(!['OWNER','MODERATOR'].includes(actor.role))throw new Error('Akses Internal Billing ditolak.');
+  payload=payload||{};billingId=String(billingId||'').trim();const type=String(payload.type||'').trim(),notes=String(payload.notes||'').trim(),qty=Number(payload.quantity),amount=Number(payload.amount);
+  if(!billingId||!type||!notes||!Number.isInteger(qty)||qty<=0||!Number.isFinite(amount)||amount<=0)throw new Error('Data revisi tidak valid.');
+  const lock=LockService.getScriptLock();lock.waitLock(10000);
+  try{const sh=getInternalBillingSheet_(),h=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase()),ix=k=>h.indexOf(k),rows=sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getValues(),p=rows.findIndex(r=>String(r[ix('BILLING_ID')]||'')===billingId);if(p<0||String(rows[p][ix('STATUS')]||'')!=='REVISION')throw new Error('Tagihan tidak sedang menunggu revisi.');[['TYPE',type],['NOTES',notes],['QUANTITY',qty],['NOMINAL',amount]].forEach(a=>sh.getRange(p+2,ix(a[0])+1).setValue(a[1]));sh.getRange(p+2,ix('STATUS')+1).setValue('RESUBMITTED');sh.getRange(p+2,ix('REVISION_NOTE')+1).setValue('');return{success:true,message:'Tagihan revisi berhasil dikirim ulang.'};}finally{lock.releaseLock();}
+}
+function confirmAndPayInternalBilling(billingId,token){
+  const actor=getSession_(token);if(!['OWNER','MODERATOR'].includes(actor.role))throw new Error('Akses pembayaran Internal Billing ditolak.');
+  billingId=String(billingId||'').trim();if(!billingId)throw new Error('Billing ID wajib diisi.');
+  const lock=LockService.getScriptLock();lock.waitLock(10000);
+  try{
+    const sh=getInternalBillingSheet_(),h=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase()),ix=k=>h.indexOf(k),rows=sh.getLastRow()>=2?sh.getRange(2,1,sh.getLastRow()-1,sh.getLastColumn()).getValues():[],p=rows.findIndex(r=>String(r[ix('BILLING_ID')]||'')===billingId);
+    if(p<0)throw new Error('Tagihan tidak ditemukan.');const row=rows[p],status=String(row[ix('STATUS')]||'').toUpperCase();if(!['PENDING','RESUBMITTED'].includes(status))throw new Error('Tagihan tidak berstatus Pending atau Resubmitted.');
+    const orderId=String(row[ix('ORDER_ID')]||'').trim(),amount=Number(row[ix('NOMINAL')]||0),order=getOrderFinancialInfo_(orderId);
+    if(!Number.isFinite(amount)||amount<=0||order.availableDP<amount)throw new Error('DP tersedia untuk '+orderId+' tidak mencukupi. Saldo DP: '+order.availableDP);
+    const now=new Date(),cost=getCostSheet_(),costId='CST-BILL-'+billingId;
+    const ch=cost.getRange(1,1,1,cost.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase()),ci=ch.indexOf('COST_ID');
+    if(cost.getLastRow()>=2&&ci>=0&&cost.getRange(2,ci+1,cost.getLastRow()-1,1).getDisplayValues().flat().includes(costId))throw new Error('HPP tagihan ini sudah tercatat.');
+    const sourceUnit=String(row[ix('SOURCE_UNIT')]||'Bordir');
+    const rec={COST_ID:costId,TANGGAL:now,OU:'Own',JENIS_PENGELUARAN:'Internal Billing',CATATAN:'Pembayaran '+sourceUnit+' · '+billingId+' · '+orderId,NOMINAL:amount,INPUT_BY:actor.username,CREATED_AT:now};
+    cost.appendRow(ch.map(k=>Object.prototype.hasOwnProperty.call(rec,k)?rec[k]:''));
+    const costRow=cost.getLastRow();
+    try {
+      sh.getRange(p+2,ix('STATUS')+1).setValue('DONE');
+      sh.getRange(p+2,ix('CONFIRMED_BY')+1).setValue(actor.username);
+      sh.getRange(p+2,ix('CONFIRMED_AT')+1).setValue(now);
+      sh.getRange(p+2,ix('PAID_AT')+1).setValue(now);
+    } catch (commitError) {
+      cost.deleteRow(costRow);
+      throw new Error('Pembayaran tidak berhasil diselesaikan; pencatatan HPP dibatalkan. '+commitError.message);
+    }
+    return{success:true,message:'Pembayaran berhasil. Biaya Internal Billing OWN Main untuk unit '+sourceUnit+' tercatat.',amount,sourceUnit};
+  }finally{lock.releaseLock();}
+}
+
+
+function getPaymentSheet_(){
+  const ss=SpreadsheetApp.getActiveSpreadsheet();if(!ss)throw new Error('Spreadsheet tidak ditemukan.');
+  let sh=ss.getSheetByName('PAYMENT');if(!sh)sh=ss.insertSheet('PAYMENT');
+  let headers=sh.getLastRow()?sh.getRange(1,1,1,Math.max(sh.getLastColumn(),1)).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase()):[];
+  if(!headers.length||headers.every(v=>!v)){sh.getRange(1,1,1,PAYMENT_HEADERS.length).setValues([PAYMENT_HEADERS]);headers=PAYMENT_HEADERS.slice();}
+  else PAYMENT_HEADERS.forEach(h=>{if(!headers.includes(h)){sh.getRange(1,sh.getLastColumn()+1).setValue(h);headers.push(h);}});
+  sh.setFrozenRows(1);sh.getRange(1,1,1,sh.getLastColumn()).setFontWeight('bold').setBackground('#24415d').setFontColor('#fff');
+  return sh;
+}
+
+/* COST MANAGEMENT — OWN MAIN. Purchasing dibaca dari PURCHASE,
+   COST hanya menyimpan Fixed Cost dan Variable Cost agar tidak double count. */
+function getCostSheet_(){
+ const ss=SpreadsheetApp.getActiveSpreadsheet();if(!ss)throw new Error('Spreadsheet tidak ditemukan.');
+ let sh=ss.getSheetByName('COST');if(!sh){sh=ss.insertSheet('COST');sh.getRange(1,1,1,COST_HEADERS.length).setValues([COST_HEADERS]);}
+ let h=sh.getRange(1,1,1,Math.max(sh.getLastColumn(),1)).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase());
+ COST_HEADERS.forEach(k=>{if(!h.includes(k)){sh.getRange(1,sh.getLastColumn()+1).setValue(k);h.push(k);}});
+ sh.setFrozenRows(1);sh.getRange(1,1,1,sh.getLastColumn()).setFontWeight('bold').setBackground('#24415d').setFontColor('#fff');return sh;
+}
+function createCostEntry(payload,token){
+ const actor=getSession_(token);if(!['OWNER','MODERATOR'].includes(actor.role))throw new Error('Akses Cost Management ditolak.');
+ payload=payload||{};const dateText=String(payload.date||'').trim(),type=String(payload.type||'').trim(),note=String(payload.note||'').trim(),amount=Number(payload.amount);
+ if(!['Fixed Cost','Variable Cost'].includes(type))throw new Error('Purchasing dicatat melalui modul Purchasing agar tidak terhitung dua kali.');
+ if(!dateText||!note)throw new Error('Tanggal dan catatan wajib diisi.');if(!Number.isFinite(amount)||amount<=0)throw new Error('Nominal harus lebih dari 0.');
+ const p=dateText.split('-').map(Number),date=new Date(p[0],p[1]-1,p[2],12,0,0);
+ if(p.length!==3||isNaN(date.getTime())||date.getFullYear()!==p[0]||date.getMonth()!==p[1]-1||date.getDate()!==p[2])throw new Error('Tanggal tidak valid.');
+ const lock=LockService.getScriptLock();lock.waitLock(10000);try{
+  const sh=getCostSheet_(),record={COST_ID:'CST-'+Utilities.getUuid().slice(0,12).toUpperCase(),TANGGAL:date,OU:normalizeOU_(payload.ou||'Own'),JENIS_PENGELUARAN:type,CATATAN:note,NOMINAL:amount,INPUT_BY:actor.username,CREATED_AT:new Date()};
+  const h=sh.getRange(1,1,1,sh.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase());
+  sh.appendRow(h.map(k=>Object.prototype.hasOwnProperty.call(record,k)?record[k]:''));return{success:true,message:'Pengeluaran berhasil disimpan.'};
+ }finally{lock.releaseLock();}
+}
+function getCostManagementData(year,month,token,ouValue){
+ const actor=getSession_(token);if(!['OWNER','MODERATOR'].includes(actor.role))throw new Error('Akses Cost Management ditolak.');
+ const y=Number(year)||new Date().getFullYear(),m=Number(month)||0,selectedOU=normalizeOU_(ouValue||'Own'),entries=[];
+ const valid=d=>d instanceof Date&&!isNaN(d.getTime())&&d.getFullYear()===y&&(!m||d.getMonth()+1===m);
+ const iso=d=>Utilities.formatDate(d,Session.getScriptTimeZone(),'yyyy-MM-dd');
+ const ps=getPurchaseSheet_();if(ps.getLastRow()>=2){const h=ps.getRange(1,1,1,ps.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase()),ix=n=>h.indexOf(n);
+  ps.getRange(2,1,ps.getLastRow()-1,ps.getLastColumn()).getValues().forEach(r=>{const d=r[ix('TANGGAL')],ou=String(r[ix('OU')]||'').trim().toUpperCase(),amount=Number(r[ix('NOMINAL')]||0);if(!valid(d)||normalizeOU_(ou||'Own')!==selectedOU||amount<=0)return;const nota=String(r[ix('NO_NOTA')]||'');entries.push({date:iso(d),type:'Purchasing',note:String(r[ix('JENIS_BARANG')]||'Pembelian bahan')+(nota?' · Nota '+nota:''),amount,source:'PURCHASE'});});}
+ const cs=getCostSheet_();if(cs.getLastRow()>=2){const h=cs.getRange(1,1,1,cs.getLastColumn()).getDisplayValues()[0].map(v=>String(v||'').trim().toUpperCase()),ix=n=>h.indexOf(n);
+  cs.getRange(2,1,cs.getLastRow()-1,cs.getLastColumn()).getValues().forEach(r=>{const d=r[ix('TANGGAL')],ou=ix('OU')>=0?String(r[ix('OU')]||'').trim().toUpperCase():'OWN',type=String(r[ix('JENIS_PENGELUARAN')]||''),amount=Number(r[ix('NOMINAL')]||0);if(!valid(d)||normalizeOU_(ou||'Own')!==selectedOU||!['Fixed Cost','Variable Cost'].includes(type)||amount<=0)return;entries.push({date:iso(d),type,note:String(r[ix('CATATAN')]||''),amount,source:'COST'});});}
+ entries.sort((a,b)=>b.date.localeCompare(a.date));const summary={total:0,purchasing:0,fixedCost:0,variableCost:0};entries.forEach(e=>{summary.total+=e.amount;if(e.type==='Purchasing')summary.purchasing+=e.amount;if(e.type==='Fixed Cost')summary.fixedCost+=e.amount;if(e.type==='Variable Cost')summary.variableCost+=e.amount;});return{year:y,month:m,summary,entries};
+}
+
+
+/**
+ * SETUP DATABASE OWN MAIN
+ * Jalankan satu kali dari Apps Script Editor: setupOwnerMainSheets()
+ * Hanya membuat sheet yang belum ada. Data pada sheet existing tidak dihapus.
+ */
+function setupOwnerMainSheets() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('Spreadsheet tidak ditemukan. Buka script dari Google Sheets yang benar.');
+
+  // ORDER hanya dibuat jika belum ada; ORDER existing dibiarkan utuh.
+  let order = ss.getSheetByName('ORDER');
+  if (!order) {
+    order = ss.insertSheet('ORDER');
+    order.getRange(1, 1, 1, ORDER_HEADERS.length).setValues([ORDER_HEADERS]);
+    order.setFrozenRows(1);
+    order.getRange(1, 1, 1, ORDER_HEADERS.length)
+      .setFontWeight('bold').setBackground('#356b58').setFontColor('#ffffff');
+  }
+
+  // Memastikan PURCHASE dan COST tersedia menggunakan helper yang sudah ada.
+  const purchase = getPurchaseSheet_();
+  const cost = getCostSheet_();
+
+  // PAYMENT: satu baris untuk setiap penerimaan uang.
+  const payment = getPaymentSheet_();
+  const paymentDateCol = PAYMENT_HEADERS.indexOf('TANGGAL_TERIMA') + 1;
+  const paymentAmountCol = PAYMENT_HEADERS.indexOf('NOMINAL') + 1;
+  payment.getRange(2, paymentDateCol, Math.max(payment.getMaxRows() - 1, 1), 1).setNumberFormat('dd/mm/yyyy');
+  payment.getRange(2, paymentAmountCol, Math.max(payment.getMaxRows() - 1, 1), 1).setNumberFormat('\"Rp\" #,##0');
+
+  [purchase, cost].forEach(sh => {
+    sh.setFrozenRows(1);
+    sh.getRange(1, 1, 1, sh.getLastColumn())
+      .setFontWeight('bold').setBackground('#24415d').setFontColor('#ffffff');
+  });
+
+  return {
+    success: true,
+    message: 'Database OWN berhasil diperiksa. Sheet yang belum ada sudah dibuat.',
+    sheets: ['ORDER', 'PURCHASE', 'PAYMENT', 'COST']
+  };
+}
